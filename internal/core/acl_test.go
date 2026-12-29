@@ -1,0 +1,220 @@
+package core
+
+import (
+	"crypto/ed25519"
+	"math/rand/v2"
+	"slices"
+	"testing"
+)
+
+func (s *space) grant(by, to ed25519.PrivateKey, role Role, parents ...*Op) *Op {
+	s.t.Helper()
+	return s.op(by, KindACL, ACLChange{Key: PublicKeyOf(to), Role: role}.Encode(), parents...)
+}
+
+func (s *space) revoke(by, from ed25519.PrivateKey, parents ...*Op) *Op {
+	s.t.Helper()
+	return s.op(by, KindACL, ACLChange{Key: PublicKeyOf(from), Revoke: true}.Encode(), parents...)
+}
+
+func (s *space) wantRole(g *Graph, key ed25519.PrivateKey, want Role) {
+	s.t.Helper()
+	if got := g.Role(PublicKeyOf(key)); got != want {
+		s.t.Errorf("role is %q, want %q", got, want)
+	}
+}
+
+// T-ACL-1 (ACL-1, ACL-2, ACL-4, HOST-3, RULE-1).
+func TestACL1WhoMayDoWhat(t *testing.T) {
+	admin, admin2, writer, reader, stranger := testKey(2), testKey(3), testKey(4), testKey(5), testKey(6)
+	setup := func(t *testing.T, open bool) (*space, *Graph, *Op) {
+		s := newSpace(t, func(m *Manifest) { m.Private, m.Open = true, open })
+		a := s.grant(s.owner, admin, RoleAdmin, s.genesis)
+		b := s.grant(s.owner, admin2, RoleAdmin, a)
+		c := s.grant(admin, writer, RoleWriter, b)
+		d := s.grant(admin, reader, RoleReader, c)
+		g := s.graph()
+		s.add(g, a, b, c, d)
+		return s, g, d
+	}
+	owner := testKey(1)
+	for _, tc := range []struct {
+		name string
+		op   func(*space, *Op) *Op
+		ok   bool
+	}{
+		{"owner writes", func(s *space, p *Op) *Op { return s.data(owner, "", p) }, true},
+		{"admin writes", func(s *space, p *Op) *Op { return s.data(admin, "", p) }, true},
+		{"writer writes", func(s *space, p *Op) *Op { return s.data(writer, "", p) }, true},
+		{"reader writes", func(s *space, p *Op) *Op { return s.data(reader, "", p) }, false},
+		{"stranger writes", func(s *space, p *Op) *Op { return s.data(stranger, "", p) }, false},
+
+		{"writer grants", func(s *space, p *Op) *Op { return s.grant(writer, stranger, RoleWriter, p) }, false},
+		{"writer revokes", func(s *space, p *Op) *Op { return s.revoke(writer, reader, p) }, false},
+		{"reader grants", func(s *space, p *Op) *Op { return s.grant(reader, stranger, RoleWriter, p) }, false},
+		{"stranger grants to itself", func(s *space, p *Op) *Op { return s.grant(stranger, stranger, RoleWriter, p) }, false},
+
+		{"admin grants writer", func(s *space, p *Op) *Op { return s.grant(admin, stranger, RoleWriter, p) }, true},
+		{"admin revokes writer", func(s *space, p *Op) *Op { return s.revoke(admin, writer, p) }, true},
+		{"admin makes an admin", func(s *space, p *Op) *Op { return s.grant(admin, writer, RoleAdmin, p) }, false},
+		{"admin revokes an admin", func(s *space, p *Op) *Op { return s.revoke(admin, admin2, p) }, false},
+		{"admin demotes an admin", func(s *space, p *Op) *Op { return s.grant(admin, admin2, RoleWriter, p) }, false},
+		{"admin revokes itself", func(s *space, p *Op) *Op { return s.revoke(admin, admin, p) }, false},
+
+		{"owner makes an admin", func(s *space, p *Op) *Op { return s.grant(owner, writer, RoleAdmin, p) }, true},
+		{"owner revokes an admin", func(s *space, p *Op) *Op { return s.revoke(owner, admin, p) }, true},
+		{"admin revokes the owner", func(s *space, p *Op) *Op { return s.revoke(admin, owner, p) }, false},
+		{"owner revokes itself", func(s *space, p *Op) *Op { return s.revoke(owner, owner, p) }, false},
+		{"owner demotes itself", func(s *space, p *Op) *Op { return s.grant(owner, owner, RoleWriter, p) }, false},
+
+		{"owner sets hosts", func(s *space, p *Op) *Op { return s.op(owner, KindHosts, nil, p) }, true},
+		{"admin sets hosts", func(s *space, p *Op) *Op { return s.op(admin, KindHosts, nil, p) }, false},
+		{"owner sets rules", func(s *space, p *Op) *Op { return s.op(owner, KindRules, nil, p) }, true},
+		{"admin sets rules", func(s *space, p *Op) *Op { return s.op(admin, KindRules, nil, p) }, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, g, parent := setup(t, false)
+			if op := tc.op(s, parent); tc.ok {
+				s.add(g, op)
+			} else {
+				s.reject(g, op, ErrForbidden)
+			}
+		})
+	}
+	t.Run("open space", func(t *testing.T) {
+		s, g, parent := setup(t, true)
+		s.add(g, s.data(stranger, "", parent))
+		s.reject(g, s.grant(stranger, stranger, RoleWriter, parent), ErrForbidden)
+	})
+	t.Run("reader role needs a private space", func(t *testing.T) {
+		s := newSpace(t, nil)
+		s.reject(s.graph(), s.grant(s.owner, reader, RoleReader, s.genesis), ErrForbidden)
+	})
+}
+
+// ACL-3: важать лише предки, а не те, що вузол встиг дізнатися.
+func TestRoleComesFromAncestors(t *testing.T) {
+	writer := testKey(2)
+	s := newSpace(t, nil)
+	grant := s.grant(s.owner, writer, RoleWriter, s.genesis)
+	g := s.graph()
+	s.add(g, grant)
+	s.reject(g, s.data(writer, "does not refer to the grant", s.genesis), ErrForbidden)
+	s.add(g, s.data(writer, "refers to the grant", grant))
+}
+
+// ACL-3 (OP-6): без відкликань перемагає остання видача в канонічному порядку,
+// хоч якою з двох паралельних вона буде.
+func TestConcurrentGrantsFollowCanonicalOrder(t *testing.T) {
+	key := testKey(2)
+	s := newSpace(t, nil)
+	a := s.grant(s.owner, key, RoleWriter, s.genesis)
+	b := s.grant(s.owner, key, RoleAdmin, s.genesis)
+	want := RoleAdmin
+	if a.ID().Compare(b.ID()) > 0 {
+		want = RoleWriter
+	}
+	for _, ops := range [][]*Op{{a, b}, {b, a}} {
+		g := s.graph()
+		s.add(g, ops...)
+		s.wantRole(g, key, want)
+	}
+}
+
+// T-ACL-2 (ACL-3).
+func TestACL2ConcurrentRevocationWins(t *testing.T) {
+	target := testKey(2)
+	s := newSpace(t, nil)
+	for seed := range uint64(300) {
+		rng := rand.New(rand.NewPCG(seed, 2))
+		base := s.genesis
+		var ops []*Op
+		if rng.IntN(2) == 0 { // ціль може вже мати роль
+			base = s.grant(s.owner, target, RoleWriter, s.genesis)
+			ops = append(ops, base)
+		}
+		// Кілька гілок, які не бачать одна одну. Перша відкликає, друга видає,
+		// решта робить щось із цього.
+		var tips []*Op
+		for branch := range 2 + rng.IntN(4) {
+			tip := base
+			for step := range rng.IntN(3) {
+				tip = s.data(s.owner, string([]byte{byte(branch), byte(step)}), tip)
+				ops = append(ops, tip)
+			}
+			if branch == 0 || branch > 1 && rng.IntN(2) == 0 {
+				tip = s.revoke(s.owner, target, tip)
+			} else {
+				tip = s.grant(s.owner, target, []Role{RoleWriter, RoleAdmin}[rng.IntN(2)], tip)
+			}
+			if !slices.ContainsFunc(ops, func(o *Op) bool { return o.ID() == tip.ID() }) {
+				ops, tips = append(ops, tip), append(tips, tip)
+			}
+		}
+		merge := s.data(s.owner, "merge", tips...)
+		ops = append(ops, merge)
+		write := s.data(target, "after the merge", merge)
+		regrant := s.grant(s.owner, target, RoleWriter, merge)
+		for range 4 {
+			rng.Shuffle(len(ops), func(i, j int) { ops[i], ops[j] = ops[j], ops[i] })
+			g := s.graph()
+			for _, op := range ops {
+				if _, err := g.Add(op); err != nil {
+					t.Fatalf("seed %d: %v", seed, err)
+				}
+			}
+			s.wantRole(g, target, RoleNone)
+			s.reject(g, write, ErrForbidden)
+			// Видача, яка бачила відкликання, знову діє.
+			s.add(g, regrant)
+			s.wantRole(g, target, RoleWriter)
+			if t.Failed() {
+				t.Fatalf("seed %d", seed)
+			}
+		}
+	}
+}
+
+// T-ACL-3 фіксує відоме обмеження ACL-5: відкликаний автор і далі може
+// створювати валідні операції, якщо не посилається на відкликання. Якщо цей тест
+// впав, поведінка змінилася, і разом із нею треба змінити SPEC.
+func TestACL3RevokedAuthorCanBackdate(t *testing.T) {
+	writer := testKey(2)
+	s := newSpace(t, nil)
+	grant := s.grant(s.owner, writer, RoleWriter, s.genesis)
+	revoke := s.revoke(s.owner, writer, grant)
+	g := s.graph()
+	s.add(g, grant, revoke)
+	s.wantRole(g, writer, RoleNone)
+	s.reject(g, s.data(writer, "honest", revoke), ErrForbidden)
+	s.add(g, s.data(writer, "backdated", grant))
+}
+
+// Тести нижче фіксують наслідки ACL-2, ACL-3 та ACL-5, про які SPEC не каже.
+// Див. docs/SPEC_QUESTIONS.md, Q-1 та Q-2.
+
+func TestGapAdminRemovesAdminByBackdating(t *testing.T) {
+	mallory, victim := testKey(2), testKey(3)
+	s := newSpace(t, nil)
+	a := s.grant(s.owner, mallory, RoleAdmin, s.genesis)
+	b := s.grant(s.owner, victim, RoleAdmin, a)
+	g := s.graph()
+	s.add(g, a, b)
+	s.reject(g, s.revoke(mallory, victim, b), ErrForbidden)
+	s.wantRole(g, victim, RoleAdmin)
+	s.add(g, s.revoke(mallory, victim, a)) // вдає, що не бачила b
+	s.wantRole(g, victim, RoleNone)
+}
+
+func TestGapRevokedAdminGrantsByBackdating(t *testing.T) {
+	mallory, friend := testKey(2), testKey(3)
+	s := newSpace(t, nil)
+	a := s.grant(s.owner, mallory, RoleAdmin, s.genesis)
+	b := s.revoke(s.owner, mallory, a)
+	late := s.grant(mallory, friend, RoleWriter, a)
+	g := s.graph()
+	s.add(g, a, b, late)
+	s.wantRole(g, mallory, RoleNone)
+	// Друг є writer для всіх, навіть нижче за відкликання.
+	s.add(g, s.data(friend, "hello", b, late))
+}
