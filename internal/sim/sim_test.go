@@ -45,7 +45,7 @@ func forSeeds(t *testing.T, n int, run func(seed uint64) error) {
 
 // Приймальний тест M1.
 func TestAcceptance(t *testing.T) {
-	forSeeds(t, *seeds, func(seed uint64) error { return Acceptance(seed).Err })
+	forSeeds(t, *seeds, acceptance)
 }
 
 // SIM-1.
@@ -65,5 +65,5 @@ func TestSameSeedSameRun(t *testing.T) {
 
 // Випадкові збої: INV-1…INV-7.
 func TestChaos(t *testing.T) {
-	forSeeds(t, *seeds, func(seed uint64) error { return Chaos(seed).Err })
+	forSeeds(t, *seeds, chaos)
 }

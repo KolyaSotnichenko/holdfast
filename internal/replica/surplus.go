@@ -52,15 +52,22 @@ func (h *Host) reviewSurplus(sp *held, surplus bool) {
 	h.finishCheck(sp)
 }
 
+// outranking повертає придатні хости вищого рангу. Якщо цей хост сам непридатний,
+// вищими вважаються всі.
+func (h *Host) outranking(g *core.Graph) []net.NodeID {
+	hosts := h.view.eligible(g)
+	if i := slices.Index(hosts, h.self); i >= 0 {
+		return hosts[:i]
+	}
+	return hosts
+}
+
 // newCheck обирає R найвищих придатних хостів вищого рангу. Якщо їх менше, копія
 // ще потрібна.
 func (h *Host) newCheck(sp *held, now time.Time) *holdCheck {
 	g := sp.Graph()
 	r := int(g.Manifest().R)
-	higher := h.view.eligible(g)
-	if i := slices.Index(higher, h.self); i >= 0 {
-		higher = higher[:i]
-	}
+	higher := h.outranking(g)
 	c := &holdCheck{started: now}
 	for _, n := range higher {
 		if len(c.targets) < r && h.view.status(n) == Alive {
@@ -112,5 +119,11 @@ func (h *Host) finishCheck(sp *held) {
 		confirmed = append(confirmed, t.node)
 	}
 	unfit := !slices.Contains(h.view.eligible(sp.Graph()), h.self)
+	// Поки тривала перевірка, пул або придатність хостів могли змінитися.
+	higher := h.outranking(sp.Graph())
+	if slices.ContainsFunc(confirmed, func(n net.NodeID) bool { return !slices.Contains(higher, n) }) {
+		sp.check = nil
+		return
+	}
 	h.drop(sp, Event{Kind: EventDrop, Space: sp.ID(), Hosts: confirmed, Since: c.started, Unfit: unfit})
 }

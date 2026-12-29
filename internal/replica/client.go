@@ -37,6 +37,7 @@ type opened struct {
 	known     []net.NodeID // хости, відомі до першої операції hosts
 	queue     []*write     // за порядком створення
 	acks      map[core.ID]map[net.NodeID]bool
+	retries   map[net.NodeID]*retry
 	refused   net.Code // остання відмова
 	announced time.Time
 	audited   time.Time
@@ -44,12 +45,19 @@ type opened struct {
 
 // write це власна операція, яку ще треба надсилати (REP-6, REP-6a).
 type write struct {
-	op      *core.Op
-	extra   []net.NodeID // активні хости до зміни пулу: вони мають дізнатися про неї
-	local   bool         // пройшла fsync на пристрої
-	saved   bool         // є W квитанцій
-	sent    map[net.NodeID]int
-	retryAt map[net.NodeID]time.Time
+	op    *core.Op
+	extra []net.NodeID // активні хости до зміни пулу: вони мають дізнатися про неї
+	local bool         // пройшла fsync на пристрої
+	saved bool         // є W квитанцій
+	sent  map[net.NodeID]bool
+}
+
+// retry це розклад повторів для одного хоста. Повторюємо завжди все, на що немає
+// квитанцій, одним пакетом: інакше операції могли б вічно розминатися, наприклад
+// genesis і hosts, які новому хосту потрібні разом (REP-6b).
+type retry struct {
+	tries int // поспіль без жодної квитанції
+	at    time.Time
 }
 
 // NewClient відновлює клієнта з диска. node це ключ вузла, author ключ
@@ -86,14 +94,14 @@ func NewClient(node, author ed25519.PrivateKey, cfg Config, env sync.Env, obs Ob
 }
 
 func newWrite(op *core.Op) *write {
-	return &write{op: op, sent: map[net.NodeID]int{}, retryAt: map[net.NodeID]time.Time{}}
+	return &write{op: op, sent: map[net.NodeID]bool{}}
 }
 
 func (c *Client) space(id core.ID) *opened {
 	sp := c.spaces[id]
 	if sp == nil {
 		sp = &opened{Space: sync.NewSpace(id, c.cfg.Sync, c.env, c.com, (*clientHandler)(c)),
-			acks: map[core.ID]map[net.NodeID]bool{}, audited: c.env.Clock.Now()}
+			acks: map[core.ID]map[net.NodeID]bool{}, retries: map[net.NodeID]*retry{}, audited: c.env.Clock.Now()}
 		c.spaces[id] = sp
 	}
 	return sp
@@ -262,6 +270,9 @@ func (c *Client) handleReceipt(from net.NodeID, m *net.Receipt) {
 		sp.acks[r.Op] = map[net.NodeID]bool{}
 	}
 	sp.acks[r.Op][r.Host()] = true
+	if t := sp.retries[r.Host()]; t != nil {
+		t.tries = 0
+	}
 	c.settle(sp)
 }
 
@@ -295,7 +306,14 @@ func (c *Client) settle(sp *opened) {
 // push надсилає операції з черги тим хостам, від яких ще немає квитанцій.
 func (c *Client) push(sp *opened) {
 	g := sp.Graph()
-	if g == nil || len(sp.queue) == 0 {
+	if g == nil || len(sp.queue) == 0 || len(g.Pool()) == 0 {
+		return
+	}
+	// Новий простір починаємо надсилати, коли на диску вже є і пул: без нього хост
+	// відмовить.
+	if sp.queue[0].op.Kind() == core.KindGenesis && slices.ContainsFunc(sp.queue, func(w *write) bool {
+		return !w.local && w.op.Kind() == core.KindHosts
+	}) {
 		return
 	}
 	now := c.env.Clock.Now()
@@ -305,6 +323,12 @@ func (c *Client) push(sp *opened) {
 	}
 	active := c.view.active(g)
 	for _, h := range uniqueExcept(targets, c.self) {
+		t := sp.retries[h]
+		if t == nil {
+			t = &retry{}
+			sp.retries[h] = t
+		}
+		due, repeated := !now.Before(t.at), false
 		msg, size := &net.Ops{Space: sp.ID(), Receipts: true}, 0
 		send := func() {
 			if len(msg.Ops) > 0 {
@@ -313,17 +337,21 @@ func (c *Client) push(sp *opened) {
 			}
 		}
 		for _, w := range sp.queue {
-			if !w.local || sp.acks[w.op.ID()][h] || now.Before(w.retryAt[h]) ||
+			if !w.local || sp.acks[w.op.ID()][h] || w.sent[h] && !due ||
 				!slices.Contains(active, h) && !slices.Contains(w.extra, h) {
 				continue
 			}
-			w.retryAt[h] = now.Add(min(c.cfg.RetryMin<<min(w.sent[h], 10), c.cfg.RetryMax))
-			w.sent[h]++
+			repeated = repeated || w.sent[h]
+			w.sent[h] = true
 			raw := w.op.Encode()
 			if size+len(raw) > c.cfg.Sync.PageBytes {
 				send()
 			}
 			msg.Ops, size = append(msg.Ops, raw), size+len(raw)
+		}
+		if due && (repeated || len(msg.Ops) > 0) {
+			t.at = now.Add(min(c.cfg.RetryMin<<min(t.tries, 10), c.cfg.RetryMax))
+			t.tries++
 		}
 		send()
 	}
