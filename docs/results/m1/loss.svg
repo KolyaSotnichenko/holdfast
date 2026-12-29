@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 432" width="760" height="432" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'DejaVu Sans', sans-serif" role="img">
+<title>Два диски одразу після «збережено»: W = 2 інколи втрачає запис</title>
+<rect width="760" height="432" fill="#ffffff"/>
+<text x="24" y="32" fill="#191919" font-size="17" font-weight="600">Два диски одразу після «збережено»: W = 2 інколи втрачає запис</text>
+<text x="24" y="53" fill="#666666" font-size="13">Третій хост працює, автор запису теж зник. 1000 seed на точку</text>
+<path d="M64.0 366.0H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="370.0" text-anchor="end" fill="#666666" font-size="12">0%</text>
+<path d="M64.0 241.0H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="245.0" text-anchor="end" fill="#666666" font-size="12">5%</text>
+<path d="M64.0 116.0H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="120.0" text-anchor="end" fill="#666666" font-size="12">10%</text>
+<text x="64.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">0%</text>
+<text x="284.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">10%</text>
+<text x="504.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">20%</text>
+<text x="724.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">30%</text>
+<text x="64.0" y="107.0" fill="#666666" font-size="12">Прогони, де збережений запис зник</text>
+<text x="394.0" y="412.0" text-anchor="middle" fill="#666666" font-size="12">Частка повідомлень, які губить мережа</text>
+<path d="M64.0 366.0L174.0 361.0L284.0 343.5L504.0 261.0L724.0 191.0" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<path d="M64.0 366.0L174.0 366.0L284.0 366.0L504.0 366.0L724.0 366.0" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="64.0" cy="366.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="174.0" cy="361.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="284.0" cy="343.5" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="504.0" cy="261.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="724.0" cy="191.0" r="4.5" fill="#f47230" stroke="#ffffff" stroke-width="2"/>
+<circle cx="64.0" cy="366.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="174.0" cy="366.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="284.0" cy="366.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="504.0" cy="366.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<circle cx="724.0" cy="366.0" r="4.5" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="720.0" y="179.0" text-anchor="end" fill="#191919" font-size="12">7,0%</text>
+<text x="720.0" y="354.0" text-anchor="end" fill="#191919" font-size="12">0,0%</text>
+<rect x="64.0" y="70" width="12" height="12" rx="3" fill="#f47230"/>
+<text x="82.0" y="80.0" text-anchor="start" fill="#191919" font-size="13">W = 2 (типово)</text>
+<rect x="209.6" y="70" width="12" height="12" rx="3" fill="#257de0"/>
+<text x="227.6" y="80.0" text-anchor="start" fill="#191919" font-size="13">W = 3</text>
+</svg>

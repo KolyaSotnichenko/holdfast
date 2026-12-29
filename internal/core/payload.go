@@ -3,6 +3,8 @@ package core
 import (
 	"fmt"
 	"slices"
+
+	"github.com/KolyaSotnichenko/holdfast/internal/cbor"
 )
 
 // MaxPool це найбільша кількість хостів у пулі простору (HOST-3).
@@ -13,7 +15,7 @@ type Manifest struct {
 	Owner    PublicKey
 	R        uint64 // потрібна кількість копій
 	W        uint64 // скільки квитанцій треба для «збережено»
-	MaxBytes uint64 // ліміт розміру; core його лише зберігає, але не перевіряє
+	MaxBytes uint64 // квота простору, 0 без ліміту; її перевіряє хост (HOST-6)
 	Rules    *ID    // необов'язковий хеш модуля правил
 	Private  bool
 	Open     bool // писати дані може будь-хто (ACL-4)
@@ -50,46 +52,46 @@ func (m Manifest) Encode() []byte {
 	if m.Rules != nil {
 		fields++
 	}
-	b := appendHead(nil, majorMap, fields)
-	b = appendHead(appendText(b, "r"), majorUint, m.R)
-	b = appendHead(appendText(b, "w"), majorUint, m.W)
-	b = appendBool(appendText(b, "open"), m.Open)
-	b = appendBytes(appendText(b, "nonce"), m.Nonce[:])
-	b = appendBytes(appendText(b, "owner"), m.Owner[:])
+	b := cbor.AppendHead(nil, cbor.MajorMap, fields)
+	b = cbor.AppendHead(cbor.AppendText(b, "r"), cbor.MajorUint, m.R)
+	b = cbor.AppendHead(cbor.AppendText(b, "w"), cbor.MajorUint, m.W)
+	b = cbor.AppendBool(cbor.AppendText(b, "open"), m.Open)
+	b = cbor.AppendBytes(cbor.AppendText(b, "nonce"), m.Nonce[:])
+	b = cbor.AppendBytes(cbor.AppendText(b, "owner"), m.Owner[:])
 	if m.Rules != nil {
-		b = appendBytes(appendText(b, "rules"), m.Rules[:])
+		b = cbor.AppendBytes(cbor.AppendText(b, "rules"), m.Rules[:])
 	}
-	b = appendBool(appendText(b, "private"), m.Private)
-	return appendHead(appendText(b, "max_bytes"), majorUint, m.MaxBytes)
+	b = cbor.AppendBool(cbor.AppendText(b, "private"), m.Private)
+	return cbor.AppendHead(cbor.AppendText(b, "max_bytes"), cbor.MajorUint, m.MaxBytes)
 }
 
 func decodeManifest(raw []byte) (*Manifest, error) {
 	var m Manifest
-	r := reader{data: raw}
-	fields := r.head(majorMap)
-	if r.err == nil && fields != 7 && fields != 8 {
-		r.malformed("%d fields", fields)
+	r := cbor.NewReader(raw)
+	fields := r.Head(cbor.MajorMap)
+	if r.Err() == nil && fields != 7 && fields != 8 {
+		r.Malformed("%d fields", fields)
 	}
-	r.key("r")
-	m.R = r.head(majorUint)
-	r.key("w")
-	m.W = r.head(majorUint)
-	r.key("open")
-	m.Open = r.bool()
-	r.key("nonce")
-	r.fixed(m.Nonce[:])
-	r.key("owner")
-	r.fixed(m.Owner[:])
+	r.Key("r")
+	m.R = r.Head(cbor.MajorUint)
+	r.Key("w")
+	m.W = r.Head(cbor.MajorUint)
+	r.Key("open")
+	m.Open = r.Bool()
+	r.Key("nonce")
+	r.Fixed(m.Nonce[:])
+	r.Key("owner")
+	r.Fixed(m.Owner[:])
 	if fields == 8 {
 		m.Rules = new(ID)
-		r.key("rules")
-		r.fixed(m.Rules[:])
+		r.Key("rules")
+		r.Fixed(m.Rules[:])
 	}
-	r.key("private")
-	m.Private = r.bool()
-	r.key("max_bytes")
-	m.MaxBytes = r.head(majorUint)
-	if err := r.done(); err != nil {
+	r.Key("private")
+	m.Private = r.Bool()
+	r.Key("max_bytes")
+	m.MaxBytes = r.Head(cbor.MajorUint)
+	if err := r.Done(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadManifest, err)
 	}
 	if m.W < 1 || m.W > m.R || m.R > MaxPool {
@@ -106,38 +108,38 @@ const (
 // Encode повертає детерміноване кодування c.
 func (c ACLChange) Encode() []byte {
 	if c.Revoke {
-		b := appendHead(nil, majorMap, 2)
-		b = appendBytes(appendText(b, "key"), c.Key[:])
-		return appendText(appendText(b, "action"), actionRevoke)
+		b := cbor.AppendHead(nil, cbor.MajorMap, 2)
+		b = cbor.AppendBytes(cbor.AppendText(b, "key"), c.Key[:])
+		return cbor.AppendText(cbor.AppendText(b, "action"), actionRevoke)
 	}
-	b := appendHead(nil, majorMap, 3)
-	b = appendBytes(appendText(b, "key"), c.Key[:])
-	b = appendText(appendText(b, "role"), string(c.Role))
-	return appendText(appendText(b, "action"), actionGrant)
+	b := cbor.AppendHead(nil, cbor.MajorMap, 3)
+	b = cbor.AppendBytes(cbor.AppendText(b, "key"), c.Key[:])
+	b = cbor.AppendText(cbor.AppendText(b, "role"), string(c.Role))
+	return cbor.AppendText(cbor.AppendText(b, "action"), actionGrant)
 }
 
 func decodeACLChange(raw []byte) (*ACLChange, error) {
 	var c ACLChange
-	r := reader{data: raw}
-	fields := r.head(majorMap)
+	r := cbor.NewReader(raw)
+	fields := r.Head(cbor.MajorMap)
 	action := actionGrant
 	switch {
 	case fields == 2:
 		c.Revoke, action = true, actionRevoke
-	case r.err == nil && fields != 3:
-		r.malformed("%d fields", fields)
+	case r.Err() == nil && fields != 3:
+		r.Malformed("%d fields", fields)
 	}
-	r.key("key")
-	r.fixed(c.Key[:])
+	r.Key("key")
+	r.Fixed(c.Key[:])
 	if !c.Revoke {
-		r.key("role")
-		c.Role = Role(r.text())
+		r.Key("role")
+		c.Role = Role(r.Text())
 	}
-	r.key("action")
-	if got := r.text(); r.err == nil && got != action {
-		r.malformed("action %q, want %q", got, action)
+	r.Key("action")
+	if got := r.Text(); r.Err() == nil && got != action {
+		r.Malformed("action %q, want %q", got, action)
 	}
-	if err := r.done(); err != nil {
+	if err := r.Done(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadACL, err)
 	}
 	// Власника задає маніфест, видати цю роль не можна (ACL-1).

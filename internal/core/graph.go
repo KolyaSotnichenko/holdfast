@@ -4,6 +4,7 @@ import (
 	"container/heap"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 )
 
@@ -82,6 +83,9 @@ type Graph struct {
 	pendingQueue []ID        // спершу найстаріші
 	pendingBytes int         // сумарний розмір кодувань
 	waitingFor   map[ID][]ID // невідомий батько і діти, що на нього чекають
+
+	hostsOps []int    // усі операції hosts
+	pool     []*Grant // чинний пул (HOST-3a)
 
 	rejected      map[ID]error
 	rejectedQueue []ID // спершу найстаріші
@@ -301,7 +305,93 @@ func (g *Graph) insert(op *Op) error {
 	for _, p := range n.parents {
 		g.nodes[p].children = append(g.nodes[p].children, self)
 	}
+	if op.grants != nil {
+		g.updatePool(self)
+	}
 	return nil
+}
+
+// updatePool обирає останню операцію hosts у порядку OP-6. Нові операції не
+// змінюють відносного порядку старих, тому перераховуємо лише після нової hosts.
+func (g *Graph) updatePool(added int) {
+	g.hostsOps = append(g.hostsOps, added)
+	for _, i := range g.canonical(slices.Collect(maps.Keys(g.withAncestors(g.hostsOps)))) {
+		if grants := g.nodes[i].op.grants; grants != nil {
+			g.pool = grants
+		}
+	}
+}
+
+// Pool повертає згоди хостів чинного пулу за зростанням ключа хоста. Порожній,
+// доки власник не створив операцію hosts.
+func (g *Graph) Pool() []*Grant { return slices.Clone(g.pool) }
+
+// Manifest повертає маніфест простору.
+func (g *Graph) Manifest() Manifest { return g.manifest }
+
+// PendingBytes повертає розмір операцій, які чекають на батьків.
+func (g *Graph) PendingBytes() int { return g.pendingBytes }
+
+// Get повертає операцію графа або nil.
+func (g *Graph) Get(id ID) *Op {
+	if i, ok := g.index[id]; ok {
+		return g.nodes[i].op
+	}
+	return nil
+}
+
+// Since повертає ID операцій, починаючи з n-ї прийнятої. Батьки завжди стоять
+// перед дітьми. Since(0) повертає всі.
+func (g *Graph) Since(n int) []ID {
+	ids := make([]ID, 0, max(0, len(g.nodes)-n))
+	for i := n; i < len(g.nodes); i++ {
+		ids = append(ids, g.nodes[i].op.id)
+	}
+	return ids
+}
+
+// Page повертає операції, які не є ні головами have, ні їхніми предками, батьки
+// перед дітьми, доки сума кодувань не перевищить limit байтів (SYNC-1). Одну
+// операцію повертає завжди. more каже, що це не всі. Невідомі голови не
+// враховуються.
+func (g *Graph) Page(have []ID, limit int) (ops []*Op, more bool) {
+	var known []int
+	for _, id := range have {
+		if i, ok := g.index[id]; ok {
+			known = append(known, i)
+		}
+	}
+	skip := make([]bool, len(g.nodes))
+	for i := range g.withAncestors(known) {
+		skip[i] = true
+	}
+	size := 0
+	for i, n := range g.nodes {
+		if skip[i] {
+			continue
+		}
+		if size += len(n.op.raw); size > limit && len(ops) > 0 {
+			return ops, true
+		}
+		ops = append(ops, n.op)
+	}
+	return ops, false
+}
+
+// Ancestors повертає ID відомих операцій із heads та всіх їхніх предків.
+func (g *Graph) Ancestors(heads []ID) []ID {
+	var known []int
+	for _, id := range heads {
+		if i, ok := g.index[id]; ok {
+			known = append(known, i)
+		}
+	}
+	nodes := slices.Sorted(maps.Keys(g.withAncestors(known)))
+	ids := make([]ID, len(nodes))
+	for i, n := range nodes {
+		ids[i] = g.nodes[n].op.id
+	}
+	return ids
 }
 
 // Heads повертає відсортовані операції без дітей.

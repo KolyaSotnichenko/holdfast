@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 432" width="760" height="432" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'DejaVu Sans', sans-serif" role="img">
+<title>T_down 10 хвилин прибирає майже все зайве копіювання</title>
+<rect width="760" height="432" fill="#ffffff"/>
+<text x="24" y="32" fill="#191919" font-size="17" font-weight="600">T_down 10 хвилин прибирає майже все зайве копіювання</text>
+<text x="24" y="53" fill="#666666" font-size="13">6 хостів, кожен вимикається раз на 4 год у середньому на 3 хв. Середнє за 25 seed</text>
+<path d="M64.0 366.0H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="370.0" text-anchor="end" fill="#666666" font-size="12">0</text>
+<path d="M64.0 330.3H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="334.3" text-anchor="end" fill="#666666" font-size="12">2</text>
+<path d="M64.0 294.6H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="298.6" text-anchor="end" fill="#666666" font-size="12">4</text>
+<path d="M64.0 258.9H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="262.9" text-anchor="end" fill="#666666" font-size="12">6</text>
+<path d="M64.0 223.1H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="227.1" text-anchor="end" fill="#666666" font-size="12">8</text>
+<path d="M64.0 187.4H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="191.4" text-anchor="end" fill="#666666" font-size="12">10</text>
+<path d="M64.0 151.7H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="155.7" text-anchor="end" fill="#666666" font-size="12">12</text>
+<path d="M64.0 116.0H724.0" stroke="#e6e6e6"/>
+<text x="56.0" y="120.0" text-anchor="end" fill="#666666" font-size="12">14</text>
+<text x="119.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">1 хв</text>
+<text x="229.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">2 хв</text>
+<text x="339.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">5 хв</text>
+<text x="449.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">10 хв</text>
+<text x="559.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">20 хв</text>
+<text x="669.0" y="386.0" text-anchor="middle" fill="#666666" font-size="12">30 хв</text>
+<text x="64.0" y="107.0" fill="#666666" font-size="12">Обсягів простору на добу, переданих для копіювання</text>
+<text x="394.0" y="412.0" text-anchor="middle" fill="#666666" font-size="12">T_down</text>
+<path d="M107.0 366.0V167.8q0 -4.0 4.0 -4.0h16.0q4.0 0 4.0 4.0V366.0Z" fill="#257de0"/>
+<text x="119.0" y="156.8" text-anchor="middle" fill="#191919" font-size="12">11,3</text>
+<path d="M217.0 366.0V228.5q0 -4.0 4.0 -4.0h16.0q4.0 0 4.0 4.0V366.0Z" fill="#257de0"/>
+<text x="229.0" y="217.5" text-anchor="middle" fill="#191919" font-size="12">7,9</text>
+<path d="M327.0 366.0V317.1q0 -4.0 4.0 -4.0h16.0q4.0 0 4.0 4.0V366.0Z" fill="#257de0"/>
+<text x="339.0" y="306.1" text-anchor="middle" fill="#191919" font-size="12">3,0</text>
+<path d="M437.0 366.0V360.0q0 -4.0 4.0 -4.0h16.0q4.0 0 4.0 4.0V366.0Z" fill="#257de0"/>
+<text x="449.0" y="349.0" text-anchor="middle" fill="#191919" font-size="12">0,6</text>
+<path d="M547.0 366.0V366.0q0 -2.1 2.1 -2.1h19.7q2.1 0 2.1 2.1V366.0Z" fill="#257de0"/>
+<text x="559.0" y="356.9" text-anchor="middle" fill="#191919" font-size="12">0,1</text>
+<path d="M657.0 366.0V366.0q0 -2.1 2.1 -2.1h19.7q2.1 0 2.1 2.1V366.0Z" fill="#257de0"/>
+<text x="669.0" y="356.9" text-anchor="middle" fill="#191919" font-size="12">0,1</text>
+</svg>

@@ -1,0 +1,448 @@
+package replica
+
+import (
+	"crypto/ed25519"
+	"errors"
+	"maps"
+	"slices"
+	"time"
+
+	"github.com/KolyaSotnichenko/holdfast/internal/core"
+	"github.com/KolyaSotnichenko/holdfast/internal/net"
+	"github.com/KolyaSotnichenko/holdfast/internal/sync"
+)
+
+// ErrUnknownSpace: клієнт ще не має genesis цього простору.
+var ErrUnknownSpace = errors.New("replica: unknown space")
+
+// Client це легкий клієнт: підписує операції, тримає локальний кеш і чергу
+// (розділ 11 SPEC). Нікому не зберігає даних.
+type Client struct {
+	author ed25519.PrivateKey // ключ користувача, не вузла (ID-1)
+	self   net.NodeID
+	cfg    Config
+	env    sync.Env
+	obs    Observer
+
+	com     *sync.Committer
+	view    *view
+	auditor *auditor
+	spaces  map[core.ID]*opened
+	stopped bool
+}
+
+// opened це простір, відкритий у клієнті.
+type opened struct {
+	*sync.Space
+	known     []net.NodeID // хости, відомі до першої операції hosts
+	queue     []*write     // за порядком створення
+	acks      map[core.ID]map[net.NodeID]bool
+	retries   map[net.NodeID]*retry
+	refused   net.Code // остання відмова
+	announced time.Time
+	audited   time.Time
+}
+
+// write це власна операція, яку ще треба надсилати (REP-6, REP-6a).
+type write struct {
+	op    *core.Op
+	extra []net.NodeID // активні хости до зміни пулу: вони мають дізнатися про неї
+	local bool         // пройшла fsync на пристрої
+	saved bool         // є W квитанцій
+	sent  map[net.NodeID]bool
+}
+
+// retry це розклад повторів для одного хоста. Повторюємо завжди все, на що немає
+// квитанцій, одним пакетом: інакше операції могли б вічно розминатися, наприклад
+// genesis і hosts, які новому хосту потрібні разом (REP-6b).
+type retry struct {
+	tries int // поспіль без жодної квитанції
+	at    time.Time
+}
+
+// NewClient відновлює клієнта з диска. node це ключ вузла, author ключ
+// користувача. Почати роботу має Start.
+func NewClient(node, author ed25519.PrivateKey, cfg Config, env sync.Env, obs Observer) (*Client, error) {
+	c := &Client{author: author, self: core.PublicKeyOf(node), cfg: cfg, env: env, obs: obs,
+		spaces: map[core.ID]*opened{}}
+	c.com = sync.NewCommitter(env.Store, func(err error) {
+		c.stopped = true
+		obs(Event{Kind: EventDiskFailed, Err: err})
+	})
+	c.view = newView(c.self, &c.cfg, env.Clock.Now)
+	c.auditor = &auditor{cfg: &c.cfg, env: env, view: c.view, obs: obs}
+	records, done, err := env.Store.Load()
+	if err != nil {
+		return nil, err
+	}
+	finished := map[core.ID]bool{}
+	for _, id := range done {
+		finished[id] = true
+	}
+	for _, r := range records {
+		sp := c.space(r.Space)
+		if err := sp.Restore(r.Raw); err != nil {
+			return nil, err
+		}
+		if op := sp.Graph().Get(r.ID); op.Author() == core.PublicKeyOf(author) && !finished[r.ID] {
+			w := newWrite(op)
+			w.local = true
+			sp.queue = append(sp.queue, w)
+		}
+	}
+	return c, nil
+}
+
+func newWrite(op *core.Op) *write {
+	return &write{op: op, sent: map[net.NodeID]bool{}}
+}
+
+func (c *Client) space(id core.ID) *opened {
+	sp := c.spaces[id]
+	if sp == nil {
+		sp = &opened{Space: sync.NewSpace(id, c.cfg.Sync, c.env, c.com, (*clientHandler)(c)),
+			acks: map[core.ID]map[net.NodeID]bool{}, retries: map[net.NodeID]*retry{}, audited: c.env.Clock.Now()}
+		c.spaces[id] = sp
+	}
+	return sp
+}
+
+// Start запускає періодичну роботу.
+func (c *Client) Start() {
+	c.heartbeat()
+	c.retry()
+}
+
+// Create створює простір, власником якого є користувач.
+func (c *Client) Create(m core.Manifest) (*core.Op, error) {
+	m.Owner = core.PublicKeyOf(c.author)
+	op, err := core.Sign(c.author, core.Body{Kind: core.KindGenesis, Payload: m.Encode()})
+	if err != nil {
+		return nil, err
+	}
+	return op, c.enqueue(c.space(op.ID()), op)
+}
+
+// Open приєднує простір, який уже хтось створив. hosts це підказка, де шукати.
+func (c *Client) Open(id core.ID, hosts []net.NodeID) {
+	sp := c.space(id)
+	sp.known = slices.Clone(hosts)
+	for _, n := range hosts {
+		sp.Announce(n, false, false)
+	}
+}
+
+// SetHosts публікує пул простору (HOST-3).
+func (c *Client) SetHosts(id core.ID, grants []*core.Grant) (*core.Op, error) {
+	return c.Append(id, core.KindHosts, core.EncodeHosts(grants))
+}
+
+// Append створює операцію поверх усього, що клієнт бачить. Коли її збережено,
+// надійде EventSaved.
+func (c *Client) Append(id core.ID, kind core.Kind, payload []byte) (*core.Op, error) {
+	sp := c.spaces[id]
+	if sp == nil || sp.Graph() == nil {
+		return nil, ErrUnknownSpace
+	}
+	heads := sp.Heads()
+	op, err := core.Sign(c.author, core.Body{Space: id, Parents: heads[:min(len(heads), core.MaxParents)],
+		Kind: kind, Payload: payload})
+	if err != nil {
+		return nil, err
+	}
+	return op, c.enqueue(sp, op)
+}
+
+func (c *Client) enqueue(sp *opened, op *core.Op) error {
+	w := newWrite(op)
+	if op.Kind() == core.KindHosts {
+		w.extra = c.view.active(sp.Graph())
+	}
+	sp.queue = append(sp.queue, w)
+	if err := sp.Append(c.self, op); err != nil {
+		sp.queue = sp.queue[:len(sp.queue)-1]
+		return err
+	}
+	if op.Kind() == core.KindHosts {
+		c.watchPools()
+	}
+	return nil
+}
+
+// Space повертає локальну копію простору або nil. Лише для читання.
+func (c *Client) Space(id core.ID) *sync.Space {
+	if sp := c.spaces[id]; sp != nil {
+		return sp.Space
+	}
+	return nil
+}
+
+// Queued повертає кількість операцій, які ще надсилаються, і скільки з них ще не
+// мають W квитанцій.
+func (c *Client) Queued(id core.ID) (total, unsaved int) {
+	sp := c.spaces[id]
+	if sp == nil {
+		return 0, 0
+	}
+	for _, w := range sp.queue {
+		if !w.saved {
+			unsaved++
+		}
+	}
+	return len(sp.queue), unsaved
+}
+
+// Status повертає стан простору й останню відмову хоста.
+func (c *Client) Status(id core.ID) (SpaceStatus, net.Code) {
+	sp := c.spaces[id]
+	if sp == nil || sp.Graph() == nil {
+		return SpaceStatus{Degraded: true}, ""
+	}
+	return c.view.spaceStatus(sp.Graph()), sp.refused
+}
+
+// Unreliable каже, чи провалив хост останній аудит.
+func (c *Client) Unreliable(space core.ID, host net.NodeID) bool {
+	return c.view.unreliable[hostSpace{host, space}]
+}
+
+// Audit перевіряє хост на вибірці операцій, на які він дав квитанції (REP-8).
+func (c *Client) Audit(space core.ID, host net.NodeID) {
+	sp := c.spaces[space]
+	if sp == nil || sp.Graph() == nil {
+		return
+	}
+	var ids []core.ID
+	for _, id := range sp.Graph().Since(0) {
+		if sp.acks[id][host] {
+			ids = append(ids, id)
+		}
+	}
+	c.auditor.start(host, space, ids)
+}
+
+// Handle обробляє одне повідомлення.
+func (c *Client) Handle(from net.NodeID, raw []byte) {
+	m, err := net.Decode(raw)
+	if err != nil || c.stopped {
+		return
+	}
+	c.view.heard(from)
+	switch m := m.(type) {
+	case *net.Pong:
+		c.view.learn(from, m.State)
+	case *net.Heads:
+		if sp := c.spaces[m.Space]; sp != nil {
+			sp.HandleHeads(from, m)
+		}
+	case *net.Pull:
+		if sp := c.spaces[m.Space]; sp != nil {
+			sp.HandlePull(from, m)
+		}
+	case *net.Ops:
+		if sp := c.spaces[m.Space]; sp != nil {
+			sp.HandleOps(from, m)
+			c.watchPools()
+		}
+	case *net.Receipt:
+		c.handleReceipt(from, m)
+	case *net.Refuse:
+		if sp := c.spaces[m.Space]; sp != nil {
+			sp.refused = m.Code
+		}
+	case *net.Proof:
+		if sp := c.spaces[m.Space]; sp != nil && sp.Graph() != nil {
+			c.auditor.proof(from, sp.Graph(), m)
+		}
+	}
+}
+
+func (c *Client) handleReceipt(from net.NodeID, m *net.Receipt) {
+	r, err := core.DecodeReceipt(m.Raw)
+	if err != nil {
+		return // LC-2
+	}
+	sp := c.spaces[r.Space]
+	if sp == nil || sp.Graph() == nil || !sp.Graph().Has(r.Op) {
+		return
+	}
+	if sp.acks[r.Op] == nil {
+		sp.acks[r.Op] = map[net.NodeID]bool{}
+	}
+	sp.acks[r.Op][r.Host()] = true
+	if t := sp.retries[r.Host()]; t != nil {
+		t.tries = 0
+	}
+	c.settle(sp)
+}
+
+// settle рахує квитанції хостів чинного пулу: після W операцію збережено, після R
+// (або всіх придатних хостів) її більше не треба надсилати (REP-6a).
+func (c *Client) settle(sp *opened) {
+	g := sp.Graph()
+	pool, m := hostsOf(g.Pool()), g.Manifest()
+	enough := min(int(m.R), len(c.view.eligible(g)))
+	sp.queue = slices.DeleteFunc(sp.queue, func(w *write) bool {
+		acks := sp.acks[w.op.ID()]
+		n := 0
+		for _, h := range pool {
+			if acks[h] {
+				n++
+			}
+		}
+		if n >= int(m.W) && !w.saved {
+			w.saved = true
+			c.obs(Event{Kind: EventSaved, Space: sp.ID(), Op: w.op.ID()})
+		}
+		told := len(w.extra) == 0 || slices.ContainsFunc(w.extra, func(h net.NodeID) bool { return acks[h] })
+		if !w.saved || n < enough || !told {
+			return false
+		}
+		c.com.Done(w.op.ID())
+		return true
+	})
+}
+
+// push надсилає операції з черги тим хостам, від яких ще немає квитанцій.
+func (c *Client) push(sp *opened) {
+	g := sp.Graph()
+	if g == nil || len(sp.queue) == 0 || len(g.Pool()) == 0 {
+		return
+	}
+	// Новий простір починаємо надсилати, коли на диску вже є і пул: без нього хост
+	// відмовить.
+	if sp.queue[0].op.Kind() == core.KindGenesis && slices.ContainsFunc(sp.queue, func(w *write) bool {
+		return !w.local && w.op.Kind() == core.KindHosts
+	}) {
+		return
+	}
+	now := c.env.Clock.Now()
+	targets := c.view.active(g)
+	for _, w := range sp.queue {
+		targets = append(targets, w.extra...)
+	}
+	active := c.view.active(g)
+	for _, h := range uniqueExcept(targets, c.self) {
+		t := sp.retries[h]
+		if t == nil {
+			t = &retry{}
+			sp.retries[h] = t
+		}
+		due, repeated := !now.Before(t.at), false
+		msg, size := &net.Ops{Space: sp.ID(), Receipts: true}, 0
+		send := func() {
+			if len(msg.Ops) > 0 {
+				c.env.Send(h, msg)
+				msg, size = &net.Ops{Space: sp.ID(), Receipts: true}, 0
+			}
+		}
+		for _, w := range sp.queue {
+			if !w.local || sp.acks[w.op.ID()][h] || w.sent[h] && !due ||
+				!slices.Contains(active, h) && !slices.Contains(w.extra, h) {
+				continue
+			}
+			repeated = repeated || w.sent[h]
+			w.sent[h] = true
+			raw := w.op.Encode()
+			if size+len(raw) > c.cfg.Sync.PageBytes {
+				send()
+			}
+			msg.Ops, size = append(msg.Ops, raw), size+len(raw)
+		}
+		if due && (repeated || len(msg.Ops) > 0) {
+			t.at = now.Add(min(c.cfg.RetryMin<<min(t.tries, 10), c.cfg.RetryMax))
+			t.tries++
+		}
+		send()
+	}
+}
+
+func (c *Client) ids() []core.ID { return slices.SortedFunc(maps.Keys(c.spaces), core.ID.Compare) }
+
+// retry повторює надсилання (REP-6).
+func (c *Client) retry() {
+	if c.stopped {
+		return
+	}
+	for _, id := range c.ids() {
+		if sp := c.spaces[id]; sp.Graph() != nil {
+			c.settle(sp) // пул міг змінитися
+			c.push(sp)
+		}
+	}
+	c.env.Clock.After(c.cfg.RetryMin, c.retry)
+}
+
+func (c *Client) peers() []net.NodeID {
+	var nodes []net.NodeID
+	for _, sp := range c.spaces {
+		if sp.Graph() != nil {
+			nodes = append(nodes, hostsOf(sp.Graph().Pool())...)
+		}
+	}
+	return uniqueExcept(nodes, c.self)
+}
+
+func (c *Client) watchPools() { c.view.watch(c.peers()) }
+
+// heartbeat перевіряє, які хости живі, звіряє голови й веде аудити.
+func (c *Client) heartbeat() {
+	if c.stopped {
+		return
+	}
+	c.watchPools()
+	for _, n := range c.peers() {
+		c.env.Send(n, &net.Ping{})
+	}
+	c.auditor.tick()
+	now := c.env.Clock.Now()
+	for _, id := range c.ids() {
+		sp := c.spaces[id]
+		hosts := sp.known
+		if sp.Graph() != nil {
+			hosts = c.view.active(sp.Graph())
+		}
+		if now.Sub(sp.announced) >= c.cfg.HeadsEvery || sp.Graph() == nil {
+			sp.announced = now
+			for _, n := range hosts {
+				sp.Announce(n, false, false)
+			}
+		}
+		if sp.Graph() != nil && now.Sub(sp.audited) >= c.cfg.AuditEvery {
+			sp.audited = now
+			for _, n := range hostsOf(sp.Graph().Pool()) {
+				c.Audit(id, n)
+			}
+		}
+	}
+	c.env.Clock.After(c.cfg.Heartbeat, c.heartbeat)
+}
+
+// clientHandler реалізує sync.Handler.
+type clientHandler Client
+
+func (*clientHandler) Admit(*sync.Space, *core.Op) net.Code       { return "" }
+func (*clientHandler) Room(*sync.Space, net.NodeID, int) net.Code { return "" }
+func (ch *clientHandler) Accepted(s *sync.Space, op *core.Op, from net.NodeID) {
+	ch.obs(Event{Kind: EventAccepted, Space: s.ID(), Op: op.ID(), Node: from})
+}
+
+func (ch *clientHandler) Rejected(s *sync.Space, id core.ID, from net.NodeID, err error) {
+	if !errors.Is(err, sync.ErrEvicted) {
+		ch.obs(Event{Kind: EventRejected, Space: s.ID(), Op: id, Node: from, Err: err})
+	}
+}
+
+// Durable дозволяє надсилати власну операцію. Раніше не можна: після аварії клієнт
+// міг би створити іншу операцію поверх старого стану, не знаючи про цю.
+func (ch *clientHandler) Durable(s *sync.Space, id core.ID) {
+	c := (*Client)(ch)
+	sp := c.spaces[s.ID()]
+	for _, w := range sp.queue {
+		if w.op.ID() == id {
+			w.local = true
+			c.push(sp)
+			return
+		}
+	}
+}

@@ -75,6 +75,7 @@ type Op struct {
 
 	manifest *Manifest  // є, коли kind дорівнює genesis
 	acl      *ACLChange // є, коли kind дорівнює acl
+	grants   []*Grant   // є, коли kind дорівнює hosts
 }
 
 func (o *Op) ID() ID            { return o.id }
@@ -155,7 +156,13 @@ func (o *Op) check() error {
 			return err
 		}
 		o.acl = change
-	case KindData, KindHosts, KindRules:
+	case KindHosts:
+		grants, err := decodeHosts(b.Payload, b.Space, o.author)
+		if err != nil {
+			return err
+		}
+		o.grants = grants
+	case KindData, KindRules:
 	default:
 		return fmt.Errorf("%w: %q", ErrBadKind, b.Kind)
 	}

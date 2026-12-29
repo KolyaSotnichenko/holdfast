@@ -1,11 +1,15 @@
 package core
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/KolyaSotnichenko/holdfast/internal/cbor"
+)
 
 var (
 	// ErrMalformed: байти не є єдиним детермінованим кодуванням правильної
 	// операції чи payload.
-	ErrMalformed = errors.New("core: malformed encoding")
+	ErrMalformed = cbor.ErrMalformed
 	// ErrVersion: невідома версія формату.
 	ErrVersion = errors.New("core: unsupported version")
 	// ErrBadSignature: підпис не відповідає автору й тілу операції.

@@ -67,8 +67,8 @@ func TestACL1WhoMayDoWhat(t *testing.T) {
 		{"owner revokes itself", func(s *space, p *Op) *Op { return s.revoke(owner, owner, p) }, false},
 		{"owner demotes itself", func(s *space, p *Op) *Op { return s.grant(owner, owner, RoleWriter, p) }, false},
 
-		{"owner sets hosts", func(s *space, p *Op) *Op { return s.op(owner, KindHosts, nil, p) }, true},
-		{"admin sets hosts", func(s *space, p *Op) *Op { return s.op(admin, KindHosts, nil, p) }, false},
+		{"owner sets hosts", func(s *space, p *Op) *Op { return s.op(owner, KindHosts, s.hosts(owner), p) }, true},
+		{"admin sets hosts", func(s *space, p *Op) *Op { return s.op(admin, KindHosts, s.hosts(admin), p) }, false},
 		{"owner sets rules", func(s *space, p *Op) *Op { return s.op(owner, KindRules, nil, p) }, true},
 		{"admin sets rules", func(s *space, p *Op) *Op { return s.op(admin, KindRules, nil, p) }, false},
 	} {
