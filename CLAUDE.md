@@ -33,6 +33,14 @@ Holdfast це P2P-платформа для застосунків без цен
 - Кожен виявлений збій симуляції зберігати як регресійний тест із його seed.
 - Нову залежність додавати лише після погодження, з назвою ліцензії. GPL та AGPL не брати.
 - Локальний API ніколи не слухає `0.0.0.0` і не має запитів без токена.
+- Claude не має бути в комітах чи серед контриб'юторів. Автор і комітер кожного коміту: `KolyaSotnichenko <36386768+KolyaSotnichenko@users.noreply.github.com>`. Без рядків `Co-Authored-By: Claude` і `Claude-Session` та без підпису ключем Claude. Перед першим комітом у новому клоні:
+
+  ```sh
+  git config user.name KolyaSotnichenko
+  git config user.email 36386768+KolyaSotnichenko@users.noreply.github.com
+  git config commit.gpgsign false
+  ```
+
 - Не писати в документації чи інтерфейсі «анонімно», «неможливо заблокувати» або «дані ніколи не зникнуть». Це неправда.
 
 ## Структура
