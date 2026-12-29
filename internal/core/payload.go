@@ -2,22 +2,22 @@ package core
 
 import "fmt"
 
-// MaxPool is the largest number of hosts in the pool of a space (HOST-3).
+// MaxPool це найбільша кількість хостів у пулі простору (HOST-3).
 const MaxPool = 16
 
-// Manifest is the payload of a genesis operation (OP-3).
+// Manifest це payload операції genesis (OP-3).
 type Manifest struct {
 	Owner    PublicKey
-	R        uint64 // wanted number of copies
-	W        uint64 // receipts needed before a write counts as saved
-	MaxBytes uint64 // size limit; carried here, not enforced by core
-	Rules    *ID    // optional hash of the rules module
+	R        uint64 // потрібна кількість копій
+	W        uint64 // скільки квитанцій треба для «збережено»
+	MaxBytes uint64 // ліміт розміру; core його лише зберігає, але не перевіряє
+	Rules    *ID    // необов'язковий хеш модуля правил
 	Private  bool
-	Open     bool // anyone may write data (ACL-4)
+	Open     bool // писати дані може будь-хто (ACL-4)
 	Nonce    [32]byte
 }
 
-// Role is the access level of a key in a space.
+// Role це рівень доступу ключа в просторі.
 type Role string
 
 const (
@@ -28,15 +28,15 @@ const (
 	RoleOwner  Role = "owner"
 )
 
-// ACLChange is the payload of an acl operation. It grants Role to Key, or
-// takes away whatever role Key has when Revoke is set.
+// ACLChange це payload acl-операції. Вона видає ключу Key роль Role або, якщо
+// задано Revoke, забирає в нього будь-яку роль.
 type ACLChange struct {
 	Key    PublicKey
 	Revoke bool
-	Role   Role // empty when Revoke is set
+	Role   Role // порожня, якщо задано Revoke
 }
 
-// Encode returns the deterministic encoding of m.
+// Encode повертає детерміноване кодування m.
 func (m Manifest) Encode() []byte {
 	fields := uint64(7)
 	if m.Rules != nil {
@@ -95,7 +95,7 @@ const (
 	actionRevoke = "revoke"
 )
 
-// Encode returns the deterministic encoding of c.
+// Encode повертає детерміноване кодування c.
 func (c ACLChange) Encode() []byte {
 	if c.Revoke {
 		b := appendHead(nil, majorMap, 2)
@@ -132,7 +132,7 @@ func decodeACLChange(raw []byte) (*ACLChange, error) {
 	if err := r.done(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadACL, err)
 	}
-	// The owner is fixed by the manifest and cannot be granted (ACL-1).
+	// Власника задає маніфест, видати цю роль не можна (ACL-1).
 	if !c.Revoke && c.Role != RoleReader && c.Role != RoleWriter && c.Role != RoleAdmin {
 		return nil, fmt.Errorf("%w: cannot grant role %q", ErrBadACL, c.Role)
 	}

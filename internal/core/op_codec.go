@@ -1,10 +1,10 @@
 package core
 
-// domainOp separates operation signatures from every other kind (ID-3).
+// domainOp відрізняє підписи операцій від усіх інших підписів (ID-3).
 const domainOp = "holdfast/op/v1"
 
-// signedMessage is what a signature covers: the domain, a zero byte and the
-// body. Domains contain no zero byte, so no two pairs give the same message.
+// signedMessage це те, що покриває підпис: домен, нульовий байт і тіло. У доменах
+// немає нульового байта, тому дві різні пари не дадуть однакового повідомлення.
 func signedMessage(domain string, body []byte) []byte {
 	msg := make([]byte, 0, len(domain)+1+len(body))
 	msg = append(msg, domain...)
@@ -12,13 +12,13 @@ func signedMessage(domain string, body []byte) []byte {
 	return append(msg, body...)
 }
 
-// encodeBody encodes every field except the signature.
+// encodeBody кодує всі поля, крім підпису.
 func encodeBody(o *Op) []byte { return appendOp(o, false) }
 
-// encodeOp encodes the whole operation.
+// encodeOp кодує операцію повністю.
 func encodeOp(o *Op) []byte { return appendOp(o, true) }
 
-// appendOp writes the fields in the deterministic key order of RFC 8949.
+// appendOp записує поля в детермінованому порядку ключів із RFC 8949.
 func appendOp(o *Op, withSig bool) []byte {
 	b := make([]byte, 0, len(o.body.Payload)+1<<10)
 	if withSig {
@@ -40,7 +40,7 @@ func appendOp(o *Op, withSig bool) []byte {
 	return appendBytes(appendText(b, "payload"), o.body.Payload)
 }
 
-// decodeOp parses the format only. The payload aliases raw.
+// decodeOp розбирає лише формат. Payload вказує на raw.
 func decodeOp(raw []byte) (*Op, error) {
 	o := new(Op)
 	r := reader{data: raw}

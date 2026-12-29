@@ -8,7 +8,7 @@ import (
 	"testing"
 )
 
-// testKey returns a fixed key pair for n.
+// testKey повертає сталу пару ключів для n.
 func testKey(n byte) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed(bytes.Repeat([]byte{n}, ed25519.SeedSize))
 }
@@ -31,7 +31,7 @@ func genesisOp(t testing.TB, owner ed25519.PrivateKey, m Manifest) *Op {
 	return mustSign(t, owner, Body{Kind: KindGenesis, Payload: m.Encode()})
 }
 
-// sampleOps returns one valid operation of every kind.
+// sampleOps повертає по валідній операції кожного типу.
 func sampleOps(t testing.TB) []*Op {
 	owner := testKey(1)
 	m := testManifest(owner)
@@ -64,7 +64,7 @@ func TestOP1EncodingIsDeterministic(t *testing.T) {
 		if err != nil {
 			t.Fatalf("op %d: Decode: %v", i, err)
 		}
-		// Re-encode from the parsed fields, not from the cached bytes.
+		// Кодуємо знову з розібраних полів, а не беремо збережені байти.
 		if !bytes.Equal(encodeOp(got), op.Encode()) {
 			t.Errorf("op %d: decode and re-encode changed the bytes", i)
 		}
@@ -74,8 +74,8 @@ func TestOP1EncodingIsDeterministic(t *testing.T) {
 	}
 }
 
-// T-OP-1: the format itself is pinned, so that a change to it is noticed. The
-// bytes were cross-checked with an independent CBOR implementation.
+// T-OP-1: фіксує сам формат, щоб його зміну було видно. Байти звірено з
+// незалежною реалізацією CBOR та Ed25519.
 func TestOP1GoldenVector(t *testing.T) {
 	op := mustSign(t, testKey(1), Body{Space: ID{0xaa}, Parents: []ID{{1}, {2}}, Kind: KindData, Payload: []byte("hi")})
 	if got := hex.EncodeToString(op.Encode()); got != goldenOp {
@@ -86,7 +86,7 @@ func TestOP1GoldenVector(t *testing.T) {
 	}
 }
 
-// T-OP-1: other CBOR spellings of the same data are refused.
+// T-OP-1: інші CBOR-записи тих самих даних відхиляються.
 func TestOP1NonDeterministicEncodingRejected(t *testing.T) {
 	raw := mustSign(t, testKey(1), Body{Space: ID{0xaa}, Parents: []ID{{1}}, Kind: KindData, Payload: []byte("hi")}).Encode()
 	replace := func(old, new string) []byte {
@@ -156,8 +156,8 @@ func TestOP3ForeignDomainRejected(t *testing.T) {
 	}
 }
 
-// T-OP-6 (OP-1). Each rule is checked on signing and on receiving, because a
-// hostile author does not use our Sign.
+// T-OP-6 (OP-1). Кожне правило перевіряємо і під час підписання, і під час
+// отримання, бо зловмисний автор не користується нашим Sign.
 func TestOP6Limits(t *testing.T) {
 	parents := func(n int) []ID {
 		ids := make([]ID, n)
@@ -194,7 +194,7 @@ func TestOP6Limits(t *testing.T) {
 	}
 }
 
-// forge signs body correctly but skips every check that Sign makes.
+// forge правильно підписує body, але пропускає всі перевірки Sign.
 func forge(key ed25519.PrivateKey, body Body) []byte {
 	op := &Op{body: body, author: PublicKeyOf(key)}
 	op.sig = [64]byte(ed25519.Sign(key, signedMessage(domainOp, encodeBody(op))))
@@ -233,7 +233,7 @@ func TestGenesisRules(t *testing.T) {
 	}
 }
 
-// Whatever Decode accepts has exactly one encoding.
+// Усе, що приймає Decode, має рівно одне кодування.
 func FuzzDecode(f *testing.F) {
 	for _, op := range sampleOps(f) {
 		f.Add(op.Encode())
