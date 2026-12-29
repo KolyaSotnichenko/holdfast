@@ -1,6 +1,6 @@
 package core
 
-// model це повільне й буквальне прочитання OP-5, OP-6, ACL-2 та ACL-3. Тести
+// model це повільне й буквальне прочитання OP-5, OP-6, ACL-2, ACL-3 та ACL-3a. Тести
 // властивостей порівнюють із ним Graph.
 type model struct {
 	ops   map[ID]*Op
@@ -77,16 +77,30 @@ func (m *model) order(set map[ID]bool) []ID {
 	return out
 }
 
-// role застосовує acl-операції із set у канонічному порядку. Видачу пропускаємо,
-// якщо в set є паралельне відкликання для того самого ключа.
+// role читає ACL-3a: спершу дивимося лише на операції власника.
 func (m *model) role(set map[ID]bool, key PublicKey) Role {
 	if key == m.owner {
 		return RoleOwner
 	}
+	byOwner, notAdminGrant := map[ID]bool{}, map[ID]bool{}
+	for id := range set {
+		op := m.ops[id]
+		byOwner[id] = op.acl != nil && op.author == m.owner
+		notAdminGrant[id] = op.acl != nil && op.acl.Role != RoleAdmin
+	}
+	if m.replay(set, byOwner, key) == RoleAdmin {
+		return RoleAdmin
+	}
+	return m.replay(set, notAdminGrant, key)
+}
+
+// replay застосовує операції counted у канонічному порядку set. Видачу
+// пропускаємо, якщо серед них є паралельне відкликання для того самого ключа.
+func (m *model) replay(set, counted map[ID]bool, key PublicKey) Role {
 	concurrentRevoke := func(grant ID) bool {
 		for id := range set {
 			c := m.ops[id].acl
-			if c != nil && c.Revoke && c.Key == key &&
+			if counted[id] && c.Revoke && c.Key == key &&
 				!m.ancestors(m.ops[id])[grant] && !m.ancestors(m.ops[grant])[id] {
 				return true
 			}
@@ -97,7 +111,7 @@ func (m *model) role(set map[ID]bool, key PublicKey) Role {
 	for _, id := range m.order(set) {
 		c := m.ops[id].acl
 		switch {
-		case c == nil || c.Key != key:
+		case !counted[id] || c.Key != key:
 		case c.Revoke:
 			role = RoleNone
 		case !concurrentRevoke(id):
