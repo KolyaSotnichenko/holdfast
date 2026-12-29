@@ -318,15 +318,19 @@ func (g *Graph) Heads() []ID {
 
 // Order повертає всі операції в канонічному порядку (OP-6).
 func (g *Graph) Order() []ID {
+	ids := make([]ID, 0, len(g.nodes))
+	for _, i := range g.canonicalAll() {
+		ids = append(ids, g.nodes[i].op.ID())
+	}
+	return ids
+}
+
+func (g *Graph) canonicalAll() []int {
 	all := make([]int, len(g.nodes))
 	for i := range all {
 		all[i] = i
 	}
-	ids := make([]ID, 0, len(all))
-	for _, i := range g.canonical(all) {
-		ids = append(ids, g.nodes[i].op.ID())
-	}
-	return ids
+	return g.canonical(all)
 }
 
 // canonical сортує вузли в канонічному порядку. Разом із кожним вузлом у set
