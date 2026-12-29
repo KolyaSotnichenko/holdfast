@@ -1,23 +1,30 @@
-package core
+// Package cbor містить малу частину детермінованого CBOR (RFC 8949, розділ 4.2),
+// потрібну форматам Holdfast. Ключі в мапах текстові й читаються в одному сталому
+// порядку, тому кожне значення має рівно одне прийнятне кодування.
+package cbor
 
-import "fmt"
+import (
+	"errors"
+	"fmt"
+)
 
-// Тут реалізовано малу частину детермінованого CBOR (RFC 8949, розділ 4.2),
-// потрібну форматам цього пакета. Ключі в мапах текстові й читаються в одному
-// сталому порядку, тому кожне значення має рівно одне прийнятне кодування.
+// ErrMalformed: байти не є єдиним детермінованим кодуванням очікуваного значення.
+var ErrMalformed = errors.New("cbor: malformed encoding")
 
+// Типи елементів CBOR.
 const (
-	majorUint  = 0
-	majorBytes = 2
-	majorText  = 3
-	majorArray = 4
-	majorMap   = 5
+	MajorUint  = 0
+	MajorBytes = 2
+	MajorText  = 3
+	MajorArray = 4
+	MajorMap   = 5
 
 	cborFalse = 0xf4
 	cborTrue  = 0xf5
 )
 
-func appendHead(b []byte, major byte, n uint64) []byte {
+// AppendHead дописує заголовок елемента з аргументом n у найкоротшій формі.
+func AppendHead(b []byte, major byte, n uint64) []byte {
 	major <<= 5
 	switch {
 	case n < 24:
@@ -34,45 +41,56 @@ func appendHead(b []byte, major byte, n uint64) []byte {
 	}
 }
 
-func appendText(b []byte, s string) []byte {
-	return append(appendHead(b, majorText, uint64(len(s))), s...)
+// AppendText дописує текстовий рядок.
+func AppendText(b []byte, s string) []byte {
+	return append(AppendHead(b, MajorText, uint64(len(s))), s...)
 }
 
-func appendBytes(b, v []byte) []byte {
-	return append(appendHead(b, majorBytes, uint64(len(v))), v...)
+// AppendBytes дописує рядок байтів.
+func AppendBytes(b, v []byte) []byte {
+	return append(AppendHead(b, MajorBytes, uint64(len(v))), v...)
 }
 
-func appendBool(b []byte, v bool) []byte {
+// AppendBool дописує логічне значення.
+func AppendBool(b []byte, v bool) []byte {
 	if v {
 		return append(b, cborTrue)
 	}
 	return append(b, cborFalse)
 }
 
-// reader читає CBOR із data. Перша помилка запам'ятовується, і далі всі читання
+// Reader читає CBOR із data. Перша помилка запам'ятовується, і далі всі читання
 // повертають нульові значення, тому err досить перевірити один раз наприкінці.
-type reader struct {
+type Reader struct {
 	data []byte
 	err  error
 }
 
-func (r *reader) fail(err error) {
+// Fail запам'ятовує першу помилку.
+func (r *Reader) Fail(err error) {
 	if r.err == nil {
 		r.err = err
 	}
 }
 
-func (r *reader) malformed(format string, args ...any) {
-	r.fail(fmt.Errorf("%w: %s", ErrMalformed, fmt.Sprintf(format, args...)))
+// Malformed запам'ятовує помилку формату.
+func (r *Reader) Malformed(format string, args ...any) {
+	r.Fail(fmt.Errorf("%w: %s", ErrMalformed, fmt.Sprintf(format, args...)))
 }
 
+// NewReader читає data, не копіюючи.
+func NewReader(data []byte) *Reader { return &Reader{data: data} }
+
+// Err повертає першу помилку.
+func (r *Reader) Err() error { return r.err }
+
 // take повертає наступні n байтів. Вони вказують на вхідні дані.
-func (r *reader) take(n uint64) []byte {
+func (r *Reader) take(n uint64) []byte {
 	if r.err != nil {
 		return nil
 	}
 	if n > uint64(len(r.data)) {
-		r.malformed("truncated")
+		r.Malformed("truncated")
 		return nil
 	}
 	v := r.data[:n:n]
@@ -80,15 +98,15 @@ func (r *reader) take(n uint64) []byte {
 	return v
 }
 
-// head читає заголовок елемента заданого типу й повертає його аргумент, який
+// Head читає заголовок елемента заданого типу й повертає його аргумент, який
 // має бути в найкоротшій формі.
-func (r *reader) head(major byte) uint64 {
+func (r *Reader) Head(major byte) uint64 {
 	first := r.take(1)
 	if r.err != nil {
 		return 0
 	}
 	if first[0]>>5 != major {
-		r.malformed("major type %d, want %d", first[0]>>5, major)
+		r.Malformed("major type %d, want %d", first[0]>>5, major)
 		return 0
 	}
 	info := first[0] & 0x1f
@@ -96,7 +114,7 @@ func (r *reader) head(major byte) uint64 {
 		return uint64(info)
 	}
 	if info > 27 {
-		r.malformed("indefinite or reserved length")
+		r.Malformed("indefinite or reserved length")
 		return 0
 	}
 	size := uint64(1) << (info - 24)
@@ -110,48 +128,51 @@ func (r *reader) head(major byte) uint64 {
 		least = 1 << (size * 4)
 	}
 	if r.err == nil && n < least {
-		r.malformed("length not in shortest form")
+		r.Malformed("length not in shortest form")
 	}
 	return n
 }
 
-func (r *reader) text() string { return string(r.take(r.head(majorText))) }
+// Text читає текстовий рядок.
+func (r *Reader) Text() string { return string(r.take(r.Head(MajorText))) }
 
-func (r *reader) bytes() []byte { return r.take(r.head(majorBytes)) }
+// Bytes читає рядок байтів. Він вказує на вхідні дані.
+func (r *Reader) Bytes() []byte { return r.take(r.Head(MajorBytes)) }
 
-// fixed заповнює dst із рядка байтів точно такої довжини.
-func (r *reader) fixed(dst []byte) {
-	v := r.bytes()
+// Fixed заповнює dst із рядка байтів точно такої довжини.
+func (r *Reader) Fixed(dst []byte) {
+	v := r.Bytes()
 	if r.err == nil && len(v) != len(dst) {
-		r.malformed("byte string of %d bytes, want %d", len(v), len(dst))
+		r.Malformed("byte string of %d bytes, want %d", len(v), len(dst))
 	}
 	if r.err == nil {
 		copy(dst, v)
 	}
 }
 
-func (r *reader) bool() bool {
+// Bool читає логічне значення.
+func (r *Reader) Bool() bool {
 	v := r.take(1)
 	if r.err != nil {
 		return false
 	}
 	if v[0] != cborTrue && v[0] != cborFalse {
-		r.malformed("not a boolean")
+		r.Malformed("not a boolean")
 	}
 	return v[0] == cborTrue
 }
 
-// key читає ключ мапи, який має дорівнювати name.
-func (r *reader) key(name string) {
-	if got := r.text(); r.err == nil && got != name {
-		r.malformed("map key %q, want %q", got, name)
+// Key читає ключ мапи, який має дорівнювати name.
+func (r *Reader) Key(name string) {
+	if got := r.Text(); r.err == nil && got != name {
+		r.Malformed("map key %q, want %q", got, name)
 	}
 }
 
-// done перевіряє, що вхід прочитано повністю, і повертає першу помилку.
-func (r *reader) done() error {
+// Done перевіряє, що вхід прочитано повністю, і повертає першу помилку.
+func (r *Reader) Done() error {
 	if r.err == nil && len(r.data) != 0 {
-		r.malformed("%d trailing bytes", len(r.data))
+		r.Malformed("%d trailing bytes", len(r.data))
 	}
 	return r.err
 }

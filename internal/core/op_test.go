@@ -48,7 +48,7 @@ func sampleOps(t testing.TB) []*Op {
 		child(KindData, bytes.Repeat([]byte{7}, 300), g.ID()),
 		child(KindACL, ACLChange{Key: PublicKeyOf(testKey(2)), Role: RoleWriter}.Encode(), g.ID()),
 		child(KindACL, ACLChange{Key: PublicKeyOf(testKey(2)), Revoke: true}.Encode(), g.ID()),
-		child(KindHosts, []byte("x"), g.ID()),
+		child(KindHosts, EncodeHosts([]*Grant{testGrant(t, 5, GrantTerms{Space: g.ID()}), testGrant(t, 6, GrantTerms{Owner: PublicKeyOf(owner)})}), g.ID()),
 		child(KindRules, []byte("x"), g.ID()),
 	}
 }

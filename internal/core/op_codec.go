@@ -1,5 +1,7 @@
 package core
 
+import "github.com/KolyaSotnichenko/holdfast/internal/cbor"
+
 // domainOp відрізняє підписи операцій від усіх інших підписів (ID-3).
 const domainOp = "holdfast/op/v1"
 
@@ -22,56 +24,56 @@ func encodeOp(o *Op) []byte { return appendOp(o, true) }
 func appendOp(o *Op, withSig bool) []byte {
 	b := make([]byte, 0, len(o.body.Payload)+1<<10)
 	if withSig {
-		b = appendHead(b, majorMap, 7)
+		b = cbor.AppendHead(b, cbor.MajorMap, 7)
 	} else {
-		b = appendHead(b, majorMap, 6)
+		b = cbor.AppendHead(b, cbor.MajorMap, 6)
 	}
-	b = appendHead(appendText(b, "v"), majorUint, Version)
+	b = cbor.AppendHead(cbor.AppendText(b, "v"), cbor.MajorUint, Version)
 	if withSig {
-		b = appendBytes(appendText(b, "sig"), o.sig[:])
+		b = cbor.AppendBytes(cbor.AppendText(b, "sig"), o.sig[:])
 	}
-	b = appendText(appendText(b, "kind"), string(o.body.Kind))
-	b = appendBytes(appendText(b, "space"), o.body.Space[:])
-	b = appendBytes(appendText(b, "author"), o.author[:])
-	b = appendHead(appendText(b, "parents"), majorArray, uint64(len(o.body.Parents)))
+	b = cbor.AppendText(cbor.AppendText(b, "kind"), string(o.body.Kind))
+	b = cbor.AppendBytes(cbor.AppendText(b, "space"), o.body.Space[:])
+	b = cbor.AppendBytes(cbor.AppendText(b, "author"), o.author[:])
+	b = cbor.AppendHead(cbor.AppendText(b, "parents"), cbor.MajorArray, uint64(len(o.body.Parents)))
 	for _, p := range o.body.Parents {
-		b = appendBytes(b, p[:])
+		b = cbor.AppendBytes(b, p[:])
 	}
-	return appendBytes(appendText(b, "payload"), o.body.Payload)
+	return cbor.AppendBytes(cbor.AppendText(b, "payload"), o.body.Payload)
 }
 
 // decodeOp розбирає лише формат. Payload вказує на raw.
 func decodeOp(raw []byte) (*Op, error) {
 	o := new(Op)
-	r := reader{data: raw}
-	if n := r.head(majorMap); r.err == nil && n != 7 {
-		r.malformed("%d fields", n)
+	r := cbor.NewReader(raw)
+	if n := r.Head(cbor.MajorMap); r.Err() == nil && n != 7 {
+		r.Malformed("%d fields", n)
 	}
-	r.key("v")
-	if v := r.head(majorUint); r.err == nil && v != Version {
-		r.fail(ErrVersion)
+	r.Key("v")
+	if v := r.Head(cbor.MajorUint); r.Err() == nil && v != Version {
+		r.Fail(ErrVersion)
 	}
-	r.key("sig")
-	r.fixed(o.sig[:])
-	r.key("kind")
-	o.body.Kind = Kind(r.text())
-	r.key("space")
-	r.fixed(o.body.Space[:])
-	r.key("author")
-	r.fixed(o.author[:])
-	r.key("parents")
-	n := r.head(majorArray)
-	if r.err == nil && n > MaxParents {
-		r.fail(ErrBadParents)
+	r.Key("sig")
+	r.Fixed(o.sig[:])
+	r.Key("kind")
+	o.body.Kind = Kind(r.Text())
+	r.Key("space")
+	r.Fixed(o.body.Space[:])
+	r.Key("author")
+	r.Fixed(o.author[:])
+	r.Key("parents")
+	n := r.Head(cbor.MajorArray)
+	if r.Err() == nil && n > MaxParents {
+		r.Fail(ErrBadParents)
 	}
-	for i := uint64(0); i < n && r.err == nil; i++ {
+	for i := uint64(0); i < n && r.Err() == nil; i++ {
 		var p ID
-		r.fixed(p[:])
+		r.Fixed(p[:])
 		o.body.Parents = append(o.body.Parents, p)
 	}
-	r.key("payload")
-	o.body.Payload = r.bytes()
-	if err := r.done(); err != nil {
+	r.Key("payload")
+	o.body.Payload = r.Bytes()
+	if err := r.Done(); err != nil {
 		return nil, err
 	}
 	return o, nil
