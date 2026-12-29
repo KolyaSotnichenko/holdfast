@@ -47,6 +47,8 @@ Holdfast це P2P-платформа для застосунків без цен
 
 ```
 cmd/holdfastd/        вузол
+cmd/holdfast-sim/     виміри в симуляторі, графіки для docs/results
+internal/cbor/     детермінований CBOR (чиста логіка)
 internal/core/     операції, граф, права, порядок (чиста логіка)
 internal/store/    збереження на диск
 internal/replica/  вибір хостів, ремонт, квитанції

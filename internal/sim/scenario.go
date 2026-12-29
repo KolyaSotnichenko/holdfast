@@ -2,6 +2,7 @@ package sim
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -219,8 +220,8 @@ type LossResult struct {
 }
 
 // SimultaneousLoss записує 20 повідомлень. Щойно останнє показано як збережене,
-// випадкові Disks із трьох активних хостів назавжди втрачають диски. Потім дає
-// системі 15 хвилин.
+// Disks активних хостів назавжди втрачають диски. Це найгірший випадок: першими
+// гинуть ті, хто вже має останнє повідомлення. Те, що вже в дорозі, доходить.
 func SimultaneousLoss(seed uint64, o LossOptions) LossResult {
 	w := NewWorld(seed)
 	w.Net.Loss, w.Net.Spike = o.Loss, 0.01
@@ -241,8 +242,9 @@ func SimultaneousLoss(seed uint64, o LossOptions) LossResult {
 	for i := range 20 {
 		if i == 19 && o.ThirdAway {
 			w.Run(time.Minute) // щоб хост устиг отримати попереднє
-			w.Crash(active[2])
-			w.At(5*time.Minute, func() { w.Start(active[2]) })
+			away := active[2]
+			w.Crash(away)
+			w.At(4*time.Minute, func() { w.Start(away) })
 		}
 		start := w.Now()
 		id := c.Write(c.Owner, make([]byte, 200))
@@ -254,10 +256,11 @@ func SimultaneousLoss(seed uint64, o LossOptions) LossResult {
 	if !o.KeepOwner {
 		w.Crash(c.Owner)
 	}
+	slices.SortStableFunc(active, func(a, b *Node) int { return len(b.Disk.Ops(c.Space)) - len(a.Disk.Ops(c.Space)) })
 	for _, h := range active[:o.Disks] {
 		w.Wipe(h)
 	}
-	w.Run(15 * time.Minute)
+	w.Run(5 * time.Minute)
 	res.Lost, res.Err = w.Check.Lost() > 0, w.Check.Err()
 	return res
 }
@@ -380,4 +383,109 @@ func Chaos(seed uint64) ChaosResult {
 		}
 	}
 	return res
+}
+
+// WriteLatency пише раз на 5 секунд протягом 20 хвилин і повертає час від
+// створення кожного запису до W квитанцій. Якщо задано outage, на п'ятій хвилині
+// один активний хост на 5 хвилин вимикається, і повертаються лише записи, зроблені
+// в ці 5 хвилин.
+func WriteLatency(seed, writes uint64, outage bool) ([]time.Duration, error) {
+	w := NewWorld(seed)
+	w.Net.Loss, w.Net.Spike = 0.01, 0.01
+	c := NewCluster(w, Options{Hosts: 5, R: 3, W: writes})
+	if !w.RunUntil(10*time.Minute, func() bool { return c.AllSaved(c.Owner) }) {
+		return nil, fmt.Errorf("seed %d: space was not created: %w", seed, w.Check.Err())
+	}
+	start := map[core.ID]time.Duration{}
+	const from, length = 5 * time.Minute, 5 * time.Minute
+	if outage {
+		h := c.Ranked()[w.rng.IntN(3)]
+		w.At(from, func() { w.Crash(h) })
+		w.At(from+length, func() { w.Start(h) })
+	}
+	for t := time.Duration(0); t < 20*time.Minute; t += 5 * time.Second {
+		w.At(t+time.Second, func() {
+			id := c.Write(c.Owner, make([]byte, 200))
+			if t >= from && t < from+length {
+				start[id] = w.Now()
+			}
+		})
+	}
+	w.Run(25 * time.Minute)
+	var out []time.Duration
+	for id, at := range start {
+		saved, ok := w.Check.SavedAt(c.Space, id)
+		if !ok {
+			return nil, fmt.Errorf("seed %d: write was not saved: %w", seed, w.Check.Err())
+		}
+		out = append(out, saved-at)
+	}
+	slices.Sort(out)
+	return out, w.Check.Err()
+}
+
+// RepairCost добу перезавантажує хости (у середньому раз на 4 години кожен, на 3
+// хвилини) і повертає, скільки разів за цю добу по мережі пройшов повний обсяг
+// простору.
+func RepairCost(seed uint64, down time.Duration) (float64, error) {
+	w := NewWorld(seed)
+	w.Conf.Down = down
+	c := NewCluster(w, Options{Hosts: 6, R: 3, W: 2})
+	for range 100 {
+		c.Write(c.Owner, make([]byte, 10<<10))
+	}
+	if !w.RunUntil(10*time.Minute, func() bool { return c.AllSaved(c.Owner) }) {
+		return 0, fmt.Errorf("seed %d: not saved: %w", seed, w.Check.Err())
+	}
+	w.Run(2 * time.Minute)
+	size := 0
+	for _, id := range c.Owner.Client().Space(c.Space).Graph().Since(0) {
+		size += len(c.Owner.Client().Space(c.Space).Graph().Get(id).Encode())
+	}
+	before := w.Traffic["page"]
+	exp := func(mean time.Duration) time.Duration { return time.Duration(w.rng.ExpFloat64() * float64(mean)) }
+	for _, h := range c.Hosts {
+		var again func()
+		again = func() {
+			w.Crash(h)
+			w.At(exp(3*time.Minute), func() {
+				w.Start(h)
+				w.At(exp(4*time.Hour), again)
+			})
+		}
+		w.At(exp(4*time.Hour), again)
+	}
+	w.Run(24 * time.Hour)
+	return float64(w.Traffic["page"]-before) / float64(size), w.Check.Err()
+}
+
+// TrafficResult це байти за типом повідомлення.
+type TrafficResult struct {
+	Idle   map[string]int // за годину без записів, увесь кластер
+	Writes map[string]int // за 100 записів по 1 КіБ, без простою
+}
+
+// MeasureTraffic вимірює трафік кластера з п'яти хостів і одного клієнта.
+func MeasureTraffic(seed uint64) (TrafficResult, error) {
+	w := NewWorld(seed)
+	c := NewCluster(w, Options{Hosts: 5, R: 3, W: 2})
+	w.Run(2 * time.Minute)
+	take := func(run func()) map[string]int {
+		before := maps.Clone(w.Traffic)
+		run()
+		out := map[string]int{}
+		for k, v := range w.Traffic {
+			out[k] = v - before[k]
+		}
+		return out
+	}
+	res := TrafficResult{Idle: take(func() { w.Run(time.Hour) })}
+	res.Writes = take(func() {
+		for range 100 {
+			c.Write(c.Owner, make([]byte, 1<<10))
+			w.Run(100 * time.Millisecond)
+		}
+		w.Run(2 * time.Second)
+	})
+	return res, w.Check.Err()
 }
