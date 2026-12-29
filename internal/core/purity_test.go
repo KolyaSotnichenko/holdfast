@@ -14,7 +14,7 @@ import (
 // імпорти обмежено цим списком.
 func TestCoreImportsArePure(t *testing.T) {
 	allowed := []string{
-		"container/heap", "crypto/ed25519", "crypto/sha256", "encoding/hex", "errors", "fmt", "slices",
+		"container/heap", "crypto/ed25519", "crypto/sha256", "encoding/hex", "errors", "fmt", "maps", "slices",
 	}
 	files, err := os.ReadDir(".")
 	if err != nil {

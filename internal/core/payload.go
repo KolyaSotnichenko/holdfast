@@ -1,6 +1,9 @@
 package core
 
-import "fmt"
+import (
+	"fmt"
+	"slices"
+)
 
 // MaxPool це найбільша кількість хостів у пулі простору (HOST-3).
 const MaxPool = 16
@@ -27,6 +30,11 @@ const (
 	RoleAdmin  Role = "admin"
 	RoleOwner  Role = "owner"
 )
+
+// rank упорядковує ролі за правами, щоб видача не могла понизити роль (ACL-2).
+func (r Role) rank() int {
+	return slices.Index([]Role{RoleNone, RoleReader, RoleWriter, RoleAdmin, RoleOwner}, r)
+}
 
 // ACLChange це payload acl-операції. Вона видає ключу Key роль Role або, якщо
 // задано Revoke, забирає в нього будь-яку роль.

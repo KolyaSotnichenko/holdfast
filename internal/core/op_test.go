@@ -156,6 +156,60 @@ func TestOP3ForeignDomainRejected(t *testing.T) {
 	}
 }
 
+// T-ID-1 (ID-4). Стандартна бібліотека приймає слабкі ключі, тому перевіряємо, що
+// Decode суворіший за неї.
+func TestID1WeakKeysRejected(t *testing.T) {
+	keys := map[string]string{
+		"order 4":               "0000000000000000000000000000000000000000000000000000000000000000",
+		"order 4, sign":         "0000000000000000000000000000000000000000000000000000000000000080",
+		"identity":              "0100000000000000000000000000000000000000000000000000000000000000",
+		"identity, sign":        "0100000000000000000000000000000000000000000000000000000000000080",
+		"order 2":               "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"order 2, sign":         "ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+		"order 8, first":        "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",
+		"order 8, first, sign":  "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc85",
+		"order 8, second":       "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",
+		"order 8, second, sign": "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac03fa",
+		"y = p":                 "edffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+		"y = p + 1":             "eeffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f",
+	}
+	for name, text := range keys {
+		t.Run(name, func(t *testing.T) {
+			key, err := hex.DecodeString(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// R дорівнює нейтральному елементу, S дорівнює нулю: така пара
+			// підписує кожне восьме повідомлення або й частіше.
+			op := &Op{author: PublicKey(key), body: Body{Space: ID{0xaa}, Parents: []ID{{1}}, Kind: KindData}}
+			op.sig[0] = 1
+			for i := range 1000 {
+				op.body.Payload = []byte{byte(i), byte(i >> 8)}
+				if ed25519.Verify(key, signedMessage(domainOp, encodeBody(op)), op.sig[:]) {
+					if _, err := Decode(encodeOp(op)); !errors.Is(err, ErrBadSignature) {
+						t.Errorf("got %v, want ErrBadSignature", err)
+					}
+					return
+				}
+			}
+			t.Fatal("the standard library accepts no message, so the test proves nothing")
+		})
+	}
+	t.Run("S + L", func(t *testing.T) {
+		op := mustSign(t, testKey(1), Body{Space: ID{0xaa}, Parents: []ID{{1}}, Kind: KindData})
+		order, _ := hex.DecodeString("edd3f55c1a631258d69cf7a2def9de1400000000000000000000000000000010")
+		carry := 0
+		for i, b := range order {
+			carry += int(op.sig[32+i]) + int(b)
+			op.sig[32+i] = byte(carry)
+			carry >>= 8
+		}
+		if _, err := Decode(encodeOp(op)); !errors.Is(err, ErrBadSignature) {
+			t.Errorf("got %v, want ErrBadSignature", err)
+		}
+	})
+}
+
 // T-OP-6 (OP-1). Кожне правило перевіряємо і під час підписання, і під час
 // отримання, бо зловмисний автор не користується нашим Sign.
 func TestOP6Limits(t *testing.T) {
