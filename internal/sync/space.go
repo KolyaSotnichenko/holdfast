@@ -178,8 +178,7 @@ func (s *Space) lacks(from net.NodeID) bool {
 func (s *Space) HandlePull(from net.NodeID, m *net.Pull) {
 	reply := &net.Ops{Space: s.id, Seq: m.Seq}
 	if s.g != nil {
-		ops, more := s.g.Page(m.Have, s.cfg.PageBytes)
-		reply.More = more
+		ops, _ := s.g.Page(m.Have, s.cfg.PageBytes)
 		for _, op := range ops {
 			reply.Ops = append(reply.Ops, op.Encode())
 		}
@@ -228,8 +227,8 @@ func (s *Space) source(avoid net.NodeID) (net.NodeID, bool) {
 	return slices.MinFunc(nodes, func(a, b net.NodeID) int { return bytes.Compare(a[:], b[:]) }), true
 }
 
-// HandleOps перевіряє й додає отримані операції та, якщо це була сторінка, просить
-// наступну.
+// HandleOps перевіряє й додає отримані операції. Якщо оголошених голів усе ще бракує,
+// просить наступну сторінку.
 func (s *Space) HandleOps(from net.NodeID, m *net.Ops) []Outcome {
 	outcomes := make([]Outcome, 0, len(m.Ops))
 	for _, raw := range m.Ops {
@@ -237,12 +236,7 @@ func (s *Space) HandleOps(from net.NodeID, m *net.Ops) []Outcome {
 	}
 	if p := s.pull; p != nil && m.Seq == p.seq && from == p.from {
 		s.pull = nil
-		grew := s.Len() > p.had
-		if m.More && grew {
-			s.sendPull(from, 1)
-			return outcomes
-		}
-		if !grew {
+		if s.Len() == p.had {
 			delete(s.claims, from) // цей вузол нам не допоміг
 		}
 	}

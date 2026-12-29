@@ -16,7 +16,7 @@ func samples() []Message {
 		&Heads{Space: core.ID{3}, Heads: ids, Invite: true},
 		&Heads{Reply: true},
 		&Pull{Space: core.ID{3}, Seq: 1 << 40, Have: ids},
-		&Ops{Space: core.ID{3}, Seq: 7, More: true, Receipts: true, Ops: [][]byte{{1}, bytes.Repeat([]byte{2}, 300)}},
+		&Ops{Space: core.ID{3}, Seq: 7, Receipts: true, Ops: [][]byte{{1}, bytes.Repeat([]byte{2}, 300)}},
 		&Receipt{Raw: []byte{9}},
 		&Refuse{Space: core.ID{3}, Op: core.ID{4}, Code: CodeQuota},
 		&Challenge{Space: core.ID{3}, Nonce: [32]byte{5}, IDs: ids, Hold: true},

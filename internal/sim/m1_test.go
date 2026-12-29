@@ -190,49 +190,56 @@ func TestREP7Degraded(t *testing.T) {
 	}
 }
 
-// T-REP-8 (REP-5a): хости A і B мають різні пули, у кожному з яких зайвий саме
-// він. Обидва хочуть видалити копію, поклавшись на іншого.
-func TestREP8DifferentPoolsKeepACopy(t *testing.T) {
-	for seed := range uint64(20) {
-		w := NewWorld(seed)
-		c := NewCluster(w, Options{Hosts: 2, R: 1, W: 1})
-		c.RunUntil(time.Minute, func() bool { return c.AllSaved(c.Owner) })
-		a, b := c.Hosts[0], c.Hosts[1]
-		// Два пристрої власника паралельно лишають у пулі різні хости.
-		genesis := c.Owner.Client().Space(c.Space).Graph().Get(c.Space)
-		pool := func(h *Node) *core.Op {
-			op, err := core.Sign(c.Owner.author, core.Body{Space: c.Space, Parents: []core.ID{genesis.ID()}, Kind: core.KindHosts,
-				Payload: core.EncodeHosts([]*core.Grant{w.Consent(h, core.GrantTerms{Space: c.Space})})})
-			if err != nil {
-				t.Fatal(err)
-			}
-			return op
+// T-REP-8 (REP-5a), R = 1. Хост A вичерпав квоту й хоче віддати копію B, а B про це не
+// знає й хоче віддати копію A, бо той вищий за рангом. Обидва перевіряють одне
+// одного одночасно, обидва мають усі операції. Врятувати останню копію може лише
+// обіцянка.
+func TestREP8MutualSurplusKeepsACopy(t *testing.T) {
+	c := newTest(t, Options{Hosts: 2, R: 1, W: 1, Terms: func(_ int, _ core.ID, owner core.PublicKey) core.GrantTerms {
+		return core.GrantTerms{Owner: owner, Quota: 10_000}
+	}})
+	c.writeAndSave(t, 3)
+	a, b := c.Ranked()[0], c.Ranked()[1]
+	pool := func(hosts ...*Node) {
+		var grants []*core.Grant
+		for _, h := range hosts {
+			grants = append(grants, c.Check.consents[h][0].grant)
 		}
-		onlyA, onlyB := pool(a), pool(b)
-		w.Crash(c.Owner)
-		w.Cut(a, b)
-		w.Cut(b, a)
-		tell := func(h *Node, op *core.Op) {
-			h.Host().Handle(c.Owner.ID, net.Encode(&net.Ops{Space: c.Space, Ops: [][]byte{genesis.Encode(), op.Encode()}}))
-			h.Host().Handle(c.Owner.ID, net.Encode(&net.Heads{Space: c.Space, Heads: []core.ID{op.ID()}, Invite: true, Reply: true}))
-		}
-		for range 3 { // запрошення, genesis, операція
-			tell(a, onlyB)
-			tell(b, onlyA)
-			w.Run(time.Second)
-		}
-		// Зв'язок з'являється саме тоді, коли обидва готові видаляти. Голови
-		// могли б їх помирити, тому перевірка має встигнути раніше.
-		w.Run(w.Conf.Surplus - 30*time.Second)
-		w.Heal()
-		w.Run(time.Hour)
-		if err := w.Check.Err(); err != nil {
+		if _, err := c.Owner.Client().SetHosts(c.Space, grants); err != nil {
 			t.Fatal(err)
 		}
+		c.Run(90 * time.Second)
+	}
+	pool(b)
+	pool(a, b) // тепер активний A, а зайвий B
+	c.wantHolders(t, a, b)
+	c.Filter = func(from, to *Node, m net.Message) bool {
+		_, ping := m.(*net.Ping)
+		_, pong := m.(*net.Pong)
+		return from != a || to != b || !ping && !pong
+	}
+	// Завеликий запис бачить лише A, після чого клієнт зникає.
+	big := c.Write(c.Owner, make([]byte, 12_000))
+	c.until(t, time.Minute, "quota refusal", func() bool {
+		_, code := c.Owner.Client().Status(c.Space)
+		return code == net.CodeQuota
+	})
+	c.Crash(c.Owner)
+	if c.Check.Copies(c.Space, big) != 0 {
+		t.Fatal("the oversized write was stored")
+	}
+	// Відповідь іде довше за крок heartbeat, тож перевірки перетнуться.
+	c.Net.MinLatency, c.Net.MaxLatency = 8*time.Second, 8*time.Second
+	for range 120 {
+		c.Run(time.Minute)
 		if len(c.Holders()) == 0 {
-			t.Fatalf("seed %d: both hosts dropped the space", seed)
+			t.Fatal("both hosts dropped the space")
 		}
 	}
+	// Щойно B дізнається правду, зайвою лишається тільки копія A.
+	c.Filter, c.Net.MinLatency, c.Net.MaxLatency = nil, 10*time.Millisecond, 100*time.Millisecond
+	c.Run(30 * time.Minute)
+	c.wantHolders(t, b)
 }
 
 // T-REP-9 (REP-5a): хост повертається з порожнім диском і тим самим ключем.

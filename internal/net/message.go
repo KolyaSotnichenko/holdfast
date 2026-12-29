@@ -57,7 +57,6 @@ type Pull struct {
 type Ops struct {
 	Space    core.ID
 	Seq      uint64
-	More     bool
 	Receipts bool // відправник чекає на квитанції
 	Ops      [][]byte
 }
@@ -164,7 +163,6 @@ func (m *Pull) code(c *codec) {
 func (m *Ops) code(c *codec) {
 	c.fixed(m.Space[:])
 	c.uint(&m.Seq)
-	c.bool(&m.More)
 	c.bool(&m.Receipts)
 	c.blobs(&m.Ops, maxOps)
 }
