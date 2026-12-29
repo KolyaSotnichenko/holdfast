@@ -2,14 +2,19 @@ package core
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 )
 
 // aclSet це незмінна множина acl-операцій: відсортовані індекси вузлів. Вузли
 // між двома acl-операціями ділять одну множину.
 type aclSet struct {
-	ops   []int
-	roles map[PublicKey]Role // кеш для Graph.roleIn
+	ops []int
+
+	// Кеш для Graph.active і Graph.standingIn.
+	active    []int
+	resolved  bool // active уже обчислено
+	standings map[PublicKey]standing
 }
 
 func (s *aclSet) has(i int) bool {
@@ -46,18 +51,19 @@ func unionACL(sets []*aclSet) *aclSet {
 
 // authorize перевіряє права автора op за acl-операціями серед її предків.
 func (g *Graph) authorize(op *Op, before *aclSet) error {
-	role := g.roleIn(before, op.author)
+	author := g.standingIn(before, op.author)
+	role := author.role
 	deny := func(why string) error {
 		return fmt.Errorf("%w: %s by %q: %s", ErrForbidden, op.Kind(), role, why)
 	}
 	switch op.Kind() {
 	case KindData:
-		if role != RoleOwner && role != RoleAdmin && role != RoleWriter && !g.manifest.Open {
+		if !g.mayWrite(author) {
 			return deny("no right to write")
 		}
 	case KindACL:
 		change := op.acl
-		target := g.roleIn(before, change.Key)
+		target := g.standingIn(before, change.Key).role
 		switch {
 		case role != RoleOwner && role != RoleAdmin:
 			return deny("no right to change roles")
@@ -65,6 +71,8 @@ func (g *Graph) authorize(op *Op, before *aclSet) error {
 			return deny("the owner is fixed by the manifest")
 		case role == RoleAdmin && (target == RoleAdmin || change.Role == RoleAdmin):
 			return deny("only the owner changes admins")
+		case !change.Revoke && change.Role.rank() < target.rank():
+			return deny("a grant cannot lower a role, revoke it first")
 		case change.Role == RoleReader && !g.manifest.Private:
 			return deny("readers exist only in private spaces")
 		}
@@ -78,43 +86,163 @@ func (g *Graph) authorize(op *Op, before *aclSet) error {
 	return nil
 }
 
+// standing це становище ключа в просторі.
+type standing struct {
+	role Role
+	// revoked: ролі немає, бо її відкликано. У відкритому просторі такий ключ
+	// заблоковано.
+	revoked bool
+}
+
+// mayWrite каже, чи дозволяє становище писати дані (ACL-1, ACL-4).
+func (g *Graph) mayWrite(s standing) bool {
+	switch s.role {
+	case RoleOwner, RoleAdmin, RoleWriter:
+		return true
+	}
+	return g.manifest.Open && !s.revoked
+}
+
 // Role повертає роль ключа після всіх операцій графа.
-func (g *Graph) Role(key PublicKey) Role {
+func (g *Graph) Role(key PublicKey) Role { return g.standingIn(g.allACL(), key).role }
+
+// allACL повертає всі acl-операції графа.
+func (g *Graph) allACL() *aclSet {
 	var sets []*aclSet
 	for _, n := range g.nodes {
 		if len(n.children) == 0 {
 			sets = append(sets, n.after)
 		}
 	}
-	return g.roleIn(unionACL(sets), key)
+	return unionACL(sets)
 }
 
-// roleIn повертає роль ключа після acl-операцій із set (ACL-3, ACL-3a).
-func (g *Graph) roleIn(set *aclSet, key PublicKey) Role {
-	if key == g.manifest.Owner {
-		return RoleOwner
+// active повертає операції, чинні в set (ACL-6, пункти 1 і 2): усі операції
+// власника й ті операції адмінів, яким не паралельне відкликання власником.
+func (g *Graph) active(set *aclSet) []int {
+	if set.resolved {
+		return set.active
 	}
-	if role, ok := set.roles[key]; ok {
-		return role
+	revoked := map[PublicKey][]int{} // відкликання від власника
+	for _, i := range set.ops {
+		if op := g.nodes[i].op; op.acl.Revoke && op.author == g.manifest.Owner {
+			revoked[op.acl.Key] = append(revoked[op.acl.Key], i)
+		}
+	}
+	for _, i := range set.ops {
+		n := &g.nodes[i]
+		cut := n.op.author != g.manifest.Owner &&
+			slices.ContainsFunc(revoked[n.op.author], func(r int) bool {
+				return !n.before.has(r) && !g.nodes[r].before.has(i)
+			})
+		if !cut {
+			set.active = append(set.active, i)
+		}
+	}
+	set.resolved = true
+	return set.active
+}
+
+// standingIn повертає становище ключа після acl-операцій із set.
+func (g *Graph) standingIn(set *aclSet, key PublicKey) standing {
+	if s, ok := set.standings[key]; ok {
+		return s
+	}
+	s := g.resolve(g.active(set), key)
+	if set.standings == nil {
+		set.standings = map[PublicKey]standing{}
+	}
+	set.standings[key] = s
+	return s
+}
+
+// resolve повертає становище ключа після чинних операцій active (ACL-3,
+// ACL-3a).
+func (g *Graph) resolve(active []int, key PublicKey) standing {
+	if key == g.manifest.Owner {
+		return standing{role: RoleOwner}
 	}
 	// Хто є адміном, вирішують лише операції власника. Решту ролей визначають
 	// усі операції, крім видач admin.
-	role := g.resolveRole(set, key, func(op *Op) bool { return op.author == g.manifest.Owner })
+	role := g.resolveRole(active, key, func(op *Op) bool { return op.author == g.manifest.Owner })
 	if role != RoleAdmin {
-		role = g.resolveRole(set, key, func(op *Op) bool { return op.acl.Role != RoleAdmin })
+		role = g.resolveRole(active, key, func(op *Op) bool { return op.acl.Role != RoleAdmin })
 	}
-	if set.roles == nil {
-		set.roles = map[PublicKey]Role{}
-	}
-	set.roles[key] = role
-	return role
+	return standing{role, role == RoleNone && slices.ContainsFunc(active, func(i int) bool {
+		change := g.nodes[i].op.acl
+		return change.Revoke && change.Key == key
+	})}
 }
 
-// resolveRole застосовує ACL-3 до тих операцій із set про ключ key, які пропускає
-// counts.
-func (g *Graph) resolveRole(set *aclSet, key PublicKey, counts func(*Op) bool) Role {
+// Effective повертає чинні операції в канонічному порядку (OP-9). Лише з них
+// застосунок будує свій стан. Нова операція може зробити стару нечинною.
+func (g *Graph) Effective() []ID {
+	all := g.allACL()
+	active := &aclSet{ops: g.active(all)}
+	revokes := map[PublicKey][]int{}
+	for _, i := range active.ops {
+		if change := g.nodes[i].op.acl; change.Revoke {
+			revokes[change.Key] = append(revokes[change.Key], i)
+		}
+	}
+	// Становище автора за чинними операціями серед предків. Багато операцій
+	// мають спільну множину before.
+	type view struct {
+		before *aclSet
+		author PublicKey
+	}
+	standings := map[view]standing{}
+	standingAt := func(n *node) standing {
+		v := view{n.before, n.op.author}
+		s, ok := standings[v]
+		if !ok {
+			seen := slices.DeleteFunc(slices.Clone(n.before.ops), func(i int) bool { return !active.has(i) })
+			s = g.resolve(seen, n.op.author)
+			standings[v] = s
+		}
+		return s
+	}
+	seenBy := map[int]map[int]bool{} // відкликання та всі його предки
+
+	effective := func(i int) bool {
+		n := &g.nodes[i]
+		if n.op.author == g.manifest.Owner {
+			return true
+		}
+		if n.op.acl != nil {
+			return active.has(i)
+		}
+		author := standingAt(n)
+		if !g.mayWrite(author) {
+			return false
+		}
+		for _, r := range revokes[n.op.author] {
+			if n.before.has(r) || author.role == RoleAdmin && g.nodes[r].op.author != g.manifest.Owner {
+				continue
+			}
+			if seenBy[r] == nil {
+				seenBy[r] = g.withAncestors([]int{r})
+			}
+			if !seenBy[r][i] {
+				return false
+			}
+		}
+		return true
+	}
+	var ids []ID
+	for _, i := range g.canonicalAll() {
+		if effective(i) {
+			ids = append(ids, g.nodes[i].op.ID())
+		}
+	}
+	return ids
+}
+
+// resolveRole застосовує ACL-3 до тих операцій з active про ключ key, які
+// пропускає counts.
+func (g *Graph) resolveRole(active []int, key PublicKey, counts func(*Op) bool) Role {
 	var grants, revokes []int
-	for _, i := range set.ops {
+	for _, i := range active {
 		op := g.nodes[i].op
 		if op.acl.Key != key || !counts(op) {
 			continue
@@ -143,7 +271,7 @@ func (g *Graph) resolveRole(set *aclSet, key PublicKey, counts func(*Op) bool) R
 	}
 	// Паралельні видачі суперечать одна одній: перемагає остання в порядку OP-6.
 	role := RoleNone
-	for _, i := range g.canonical(g.withAncestors(latest)) {
+	for _, i := range g.canonical(slices.Collect(maps.Keys(g.withAncestors(latest)))) {
 		if slices.Contains(latest, i) {
 			role = roleOf(i)
 		}
@@ -151,18 +279,16 @@ func (g *Graph) resolveRole(set *aclSet, key PublicKey, counts func(*Op) bool) R
 	return role
 }
 
-// withAncestors повертає задані вузли та всіх їхніх предків.
-func (g *Graph) withAncestors(nodes []int) []int {
+// withAncestors повертає множину із заданих вузлів і всіх їхніх предків.
+func (g *Graph) withAncestors(nodes []int) map[int]bool {
 	seen := map[int]bool{}
-	var out []int
 	for todo := slices.Clone(nodes); len(todo) > 0; {
 		i := todo[len(todo)-1]
 		todo = todo[:len(todo)-1]
 		if !seen[i] {
 			seen[i] = true
-			out = append(out, i)
 			todo = append(todo, g.nodes[i].parents...)
 		}
 	}
-	return out
+	return seen
 }

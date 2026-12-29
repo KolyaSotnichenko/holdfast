@@ -118,7 +118,7 @@ func Decode(raw []byte) (*Op, error) {
 	if err := o.check(); err != nil {
 		return nil, err
 	}
-	if !ed25519.Verify(o.author[:], signedMessage(domainOp, encodeBody(o)), o.sig[:]) {
+	if !verify(o.author, signedMessage(domainOp, encodeBody(o)), o.sig[:]) {
 		return nil, ErrBadSignature
 	}
 	o.seal(raw)

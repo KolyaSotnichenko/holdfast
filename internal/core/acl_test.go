@@ -176,7 +176,7 @@ func TestACL2ConcurrentRevocationWins(t *testing.T) {
 }
 
 // T-ACL-3 фіксує відоме обмеження ACL-5: відкликаний автор і далі може
-// створювати валідні операції, якщо не посилається на відкликання. Якщо цей тест
+// створювати валідні операції, якщо не посилається на відкликання, хоч вони й не діють. Якщо цей тест
 // впав, поведінка змінилася, і разом із нею треба змінити SPEC.
 func TestACL3RevokedAuthorCanBackdate(t *testing.T) {
 	writer := testKey(2)
@@ -187,7 +187,9 @@ func TestACL3RevokedAuthorCanBackdate(t *testing.T) {
 	s.add(g, grant, revoke)
 	s.wantRole(g, writer, RoleNone)
 	s.reject(g, s.data(writer, "honest", revoke), ErrForbidden)
-	s.add(g, s.data(writer, "backdated", grant))
+	backdated := s.data(writer, "backdated", grant)
+	s.add(g, backdated)
+	s.wantEffective(g, false, backdated)
 }
 
 // T-ACL-4 (ACL-3a).
@@ -239,17 +241,138 @@ func TestAdminRevocationNeverRaisesRole(t *testing.T) {
 	t.Fatal("не знайшлося потрібного порядку")
 }
 
-// Тест нижче фіксує наслідок ACL-5, про який SPEC не каже.
-// Див. docs/SPEC_QUESTIONS.md, Q-2.
-func TestGapRevokedAdminGrantsByBackdating(t *testing.T) {
-	mallory, friend := testKey(2), testKey(3)
+// wantEffective перевіряє чинність уже прийнятих операцій.
+func (s *space) wantEffective(g *Graph, want bool, ops ...*Op) {
+	s.t.Helper()
+	effective := g.Effective()
+	for _, op := range ops {
+		if !g.Has(op.ID()) {
+			s.t.Errorf("%q is not in the graph", op.Payload())
+		}
+		if got := slices.Contains(effective, op.ID()); got != want {
+			s.t.Errorf("%s %q: effective is %v, want %v", op.Kind(), op.Payload(), got, want)
+		}
+	}
+}
+
+// T-ACL-5 (ACL-6).
+func TestACL5RevokedAdminLosesBackdatedPower(t *testing.T) {
+	mallory, friend, writer := testKey(2), testKey(3), testKey(4)
 	s := newSpace(t, nil)
 	a := s.grant(s.owner, mallory, RoleAdmin, s.genesis)
-	b := s.revoke(s.owner, mallory, a)
+	seen := s.grant(mallory, writer, RoleWriter, a) // власник це бачив
+	early := s.data(writer, "early", seen)
+	cut := s.revoke(s.owner, mallory, early)
+
 	late := s.grant(mallory, friend, RoleWriter, a)
+	kick := s.revoke(mallory, writer, early)
+	own := s.data(mallory, "own", a)
+	hidden := s.data(friend, "hidden", late) // не посилається на cut
+	for _, ops := range [][]*Op{
+		{a, seen, early, cut, late, kick, own, hidden},
+		{a, late, own, hidden, seen, early, kick, cut},
+	} {
+		g := s.graph()
+		s.add(g, ops...) // усе валідне, тож зберігається
+		s.wantEffective(g, false, late, kick, own, hidden)
+		s.wantEffective(g, true, s.genesis, a, seen, early, cut)
+		s.wantRole(g, friend, RoleNone)
+		s.wantRole(g, writer, RoleWriter)
+		// Хто посилається і на cut, той уже не має прав і за предками.
+		s.reject(g, s.data(friend, "below", cut, late), ErrForbidden)
+		s.add(g, s.data(writer, "goes on", cut, kick))
+	}
+}
+
+// T-ACL-6 (ACL-7).
+func TestACL6OwnerUndoesDamage(t *testing.T) {
+	mallory, friend, writer := testKey(2), testKey(3), testKey(4)
+	s := newSpace(t, nil)
+	a := s.grant(s.owner, mallory, RoleAdmin, s.genesis)
+	b := s.grant(s.owner, writer, RoleWriter, a)
+	work := s.data(writer, "work", b)
+	// Відкликання від старої точки ховає роботу writer-а.
+	kick := s.revoke(mallory, writer, b)
+	invite := s.grant(mallory, friend, RoleWriter, kick)
 	g := s.graph()
-	s.add(g, a, b, late)
-	s.wantRole(g, mallory, RoleNone)
-	// Друг є writer для всіх, навіть нижче за відкликання.
-	s.add(g, s.data(friend, "hello", b, late))
+	s.add(g, a, b, work, kick, invite)
+	s.wantEffective(g, false, work)
+	s.wantRole(g, writer, RoleNone)
+
+	// Відкликання від усіх голів визнало б цю шкоду. Власник бере точку b.
+	s.add(g, s.revoke(s.owner, mallory, b))
+	s.wantEffective(g, true, work)
+	s.wantEffective(g, false, kick, invite)
+	s.wantRole(g, writer, RoleWriter)
+	s.wantRole(g, friend, RoleNone)
+}
+
+// T-ACL-7 (ACL-8, OP-9).
+func TestACL7HonestOfflineWriteIsStoredButNotEffective(t *testing.T) {
+	writer := testKey(2)
+	s := newSpace(t, nil)
+	grant := s.grant(s.owner, writer, RoleWriter, s.genesis)
+	before := s.data(writer, "before", grant)
+	offline := s.data(writer, "offline", before)
+	g := s.graph()
+	s.add(g, grant, before, offline)
+	s.wantEffective(g, true, before, offline)
+	revoke := s.revoke(s.owner, writer, before)
+	s.add(g, revoke)
+	s.wantEffective(g, true, before)
+	s.wantEffective(g, false, offline)
+	// Нова видача дає писати далі, але не повертає старий запис.
+	regrant := s.grant(s.owner, writer, RoleWriter, revoke)
+	again := s.data(writer, "again", regrant, offline)
+	s.add(g, regrant, again)
+	s.wantEffective(g, true, again)
+	s.wantEffective(g, false, offline)
+}
+
+// ACL-6, пункт 3: відкликання від адміна не зачіпає записів іншого адміна.
+func TestAdminCannotHideAdminsWrites(t *testing.T) {
+	mallory, victim := testKey(2), testKey(3)
+	s := newSpace(t, nil)
+	a := s.grant(s.owner, mallory, RoleAdmin, s.genesis)
+	b := s.grant(s.owner, victim, RoleAdmin, a)
+	work := s.data(victim, "work", b)
+	g := s.graph()
+	s.add(g, a, b, work, s.revoke(mallory, victim, a))
+	s.wantEffective(g, true, work)
+	s.add(g, s.revoke(s.owner, victim, b))
+	s.wantEffective(g, false, work)
+}
+
+// T-ACL-8 (ACL-4).
+func TestACL8RevokedKeyIsBlockedInOpenSpace(t *testing.T) {
+	stranger := testKey(2)
+	s := newSpace(t, func(m *Manifest) { m.Open = true })
+	first := s.data(stranger, "first", s.genesis)
+	block := s.revoke(s.owner, stranger, first)
+	g := s.graph()
+	s.add(g, first, block)
+	s.reject(g, s.data(stranger, "spam", block), ErrForbidden)
+	backdated := s.data(stranger, "backdated", first)
+	s.add(g, backdated)
+	s.wantEffective(g, true, first)
+	s.wantEffective(g, false, backdated)
+	unblock := s.grant(s.owner, stranger, RoleWriter, block)
+	s.add(g, unblock, s.data(stranger, "back", unblock))
+	s.add(g, s.data(testKey(3), "somebody else", block))
+}
+
+// T-ACL-9 (ACL-2).
+func TestACL9GrantCannotLowerRole(t *testing.T) {
+	key := testKey(2)
+	s := newSpace(t, func(m *Manifest) { m.Private = true })
+	admin := s.grant(s.owner, key, RoleAdmin, s.genesis)
+	g := s.graph()
+	s.add(g, admin)
+	s.reject(g, s.grant(s.owner, key, RoleWriter, admin), ErrForbidden)
+	s.reject(g, s.grant(s.owner, key, RoleReader, admin), ErrForbidden)
+	revoke := s.revoke(s.owner, key, admin)
+	lower := s.grant(s.owner, key, RoleWriter, revoke)
+	s.add(g, revoke, lower)
+	s.wantRole(g, key, RoleWriter)
+	s.reject(g, s.grant(s.owner, key, RoleReader, lower), ErrForbidden)
 }

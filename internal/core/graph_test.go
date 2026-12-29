@@ -231,18 +231,18 @@ func randomOps(s *space, rng *rand.Rand, n int) []*Op {
 			if rng.IntN(15) == 0 {
 				from = ops
 			}
-			back := 1 + rng.IntN(min(len(from), 6))
+			back := 1 + rng.IntN(min(len(from), 12))
 			if p := from[len(from)-back]; !slices.Contains(parents, p) {
 				parents = append(parents, p)
 			}
 		}
 		// Частіше беремо власника, щоб більшість історії була валідна.
-		key := keys[max(0, rng.IntN(len(keys)+3)-3)]
+		key := keys[max(0, rng.IntN(len(keys)+1)-1)]
 		if rng.IntN(2) == 0 {
 			add(s.data(key, string(rune('a'+len(ops))), parents...))
 			continue
 		}
-		change := ACLChange{Key: PublicKeyOf(keys[1+rng.IntN(3)]), Revoke: rng.IntN(3) == 0}
+		change := ACLChange{Key: PublicKeyOf(keys[1+rng.IntN(3)]), Revoke: rng.IntN(2) == 0}
 		if !change.Revoke {
 			change.Role = roles[rng.IntN(len(roles))]
 		}
@@ -254,15 +254,27 @@ func randomOps(s *space, rng *rand.Rand, n int) []*Op {
 // T-OP-5 (OP-5, OP-6, INV-3, INV-4): будь-який порядок доставки дає той самий
 // граф, порядок і ролі, і вони збігаються з буквальним прочитанням SPEC.
 func TestOP5DeliveryOrderDoesNotMatter(t *testing.T) {
-	s := newSpace(t, nil)
-	accepted, rejected := 0, 0
+	closed := newSpace(t, nil)
+	open := newSpace(t, func(m *Manifest) { m.Open = true })
+	accepted, rejected, ineffective := 0, 0, 0
 	for seed := range uint64(200) {
 		rng := rand.New(rand.NewPCG(seed, 5))
-		ops := randomOps(s, rng, 25)
+		s := closed
+		if seed%4 == 3 {
+			s = open
+		}
+		ops := randomOps(s, rng, 30)
 		model := newModel(s.genesis, ops)
 		accepted += len(model.valid)
 		rejected += len(ops) + 1 - len(model.valid)
 		wantOrder := model.order(model.valid)
+		var wantEffective []ID
+		for _, id := range wantOrder {
+			if model.effective(id) {
+				wantEffective = append(wantEffective, id)
+			}
+		}
+		ineffective += len(wantOrder) - len(wantEffective)
 		for range 5 {
 			rng.Shuffle(len(ops), func(i, j int) { ops[i], ops[j] = ops[j], ops[i] })
 			g := s.graph()
@@ -275,6 +287,9 @@ func TestOP5DeliveryOrderDoesNotMatter(t *testing.T) {
 			if got := g.Order(); !slices.Equal(got, wantOrder) {
 				t.Fatalf("seed %d: order differs from the model:\n got %v\nwant %v", seed, got, wantOrder)
 			}
+			if got := g.Effective(); !slices.Equal(got, wantEffective) {
+				t.Fatalf("seed %d: effective operations differ from the model:\n got %v\nwant %v", seed, got, wantEffective)
+			}
 			for n := range byte(4) {
 				key := PublicKeyOf(testKey(n + 1))
 				if got, want := g.Role(key), model.role(model.valid, key); got != want {
@@ -284,7 +299,7 @@ func TestOP5DeliveryOrderDoesNotMatter(t *testing.T) {
 		}
 	}
 	// Захист від генератора, який перестав щось перевіряти.
-	if accepted < 1000 || rejected < 1000 {
-		t.Errorf("generator is lopsided: %d accepted, %d rejected", accepted, rejected)
+	if accepted < 1000 || rejected < 1000 || ineffective < 200 {
+		t.Errorf("generator is lopsided: %d accepted, %d rejected, %d ineffective", accepted, rejected, ineffective)
 	}
 }
