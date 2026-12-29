@@ -1,6 +1,6 @@
-// Package core holds the pure logic of Holdfast: operations, the operation
-// graph, canonical order and access rights. It has no network, disk, clock or
-// randomness; callers pass in everything that varies.
+// Package core містить чисту логіку Holdfast: операції, їхній граф, канонічний
+// порядок і права. Тут немає мережі, диска, годинника чи випадковості: усе змінне
+// передає той, хто викликає.
 package core
 
 import (
@@ -12,38 +12,38 @@ import (
 )
 
 const (
-	// Version is the operation format version.
+	// Version це версія формату операції.
 	Version = 1
-	// MaxPayload is the largest payload in bytes (OP-1).
+	// MaxPayload це найбільший payload у байтах (OP-1).
 	MaxPayload = 256 << 10
-	// MaxParents is the largest number of parents (OP-1).
+	// MaxParents це найбільша кількість батьків (OP-1).
 	MaxParents = 16
 
-	// maxOpSize bounds the full encoding. The fields other than the payload
-	// always fit in 1 KiB.
+	// maxOpSize обмежує повне кодування. Усі поля, крім payload, завжди
+	// вміщуються в 1 КіБ.
 	maxOpSize = MaxPayload + 1<<10
 )
 
-// ID is a SHA-256 identifier of an operation. A space is identified by the ID
-// of its genesis operation.
+// ID це SHA-256-ідентифікатор операції. Простір позначаємо ID його операції
+// genesis.
 type ID [sha256.Size]byte
 
 func (id ID) String() string { return hex.EncodeToString(id[:]) }
 
-// Compare orders IDs bytewise.
+// Compare порівнює ID побайтово.
 func (id ID) Compare(other ID) int { return slices.Compare(id[:], other[:]) }
 
-// PublicKey is an Ed25519 public key.
+// PublicKey це публічний ключ Ed25519.
 type PublicKey [ed25519.PublicKeySize]byte
 
 func (k PublicKey) String() string { return hex.EncodeToString(k[:]) }
 
-// PublicKeyOf returns the public half of key.
+// PublicKeyOf повертає публічну половину ключа.
 func PublicKeyOf(key ed25519.PrivateKey) PublicKey {
 	return PublicKey(key.Public().(ed25519.PublicKey))
 }
 
-// Kind is the type of an operation.
+// Kind це тип операції.
 type Kind string
 
 const (
@@ -54,17 +54,17 @@ const (
 	KindRules   Kind = "rules"
 )
 
-// Body is the part of an operation that its author chooses.
+// Body це частина операції, яку обирає автор.
 type Body struct {
 	Space   ID
-	Parents []ID // strictly ascending
+	Parents []ID // строго за зростанням
 	Kind    Kind
 	Payload []byte
 }
 
-// Op is a signed, immutable operation. An Op can only be obtained from Sign or
-// Decode, so holding one means its format and signature have been checked.
-// Whether its author had the right to create it is decided by Graph.
+// Op це підписана незмінна операція. Отримати її можна лише із Sign або Decode,
+// тому її формат і підпис уже перевірено. Чи мав автор право її створити, вирішує
+// Graph.
 type Op struct {
 	body   Body
 	author PublicKey
@@ -73,8 +73,8 @@ type Op struct {
 	raw []byte
 	id  ID
 
-	manifest *Manifest  // set when kind is genesis
-	acl      *ACLChange // set when kind is acl
+	manifest *Manifest  // є, коли kind дорівнює genesis
+	acl      *ACLChange // є, коли kind дорівнює acl
 }
 
 func (o *Op) ID() ID            { return o.id }
@@ -82,16 +82,16 @@ func (o *Op) Space() ID         { return o.body.Space }
 func (o *Op) Author() PublicKey { return o.author }
 func (o *Op) Kind() Kind        { return o.body.Kind }
 
-// Parents returns a copy of the parent IDs.
+// Parents повертає копію списку батьків.
 func (o *Op) Parents() []ID { return slices.Clone(o.body.Parents) }
 
-// Payload returns a copy of the payload.
+// Payload повертає копію payload.
 func (o *Op) Payload() []byte { return slices.Clone(o.body.Payload) }
 
-// Encode returns a copy of the deterministic encoding, signature included.
+// Encode повертає копію детермінованого кодування разом із підписом.
 func (o *Op) Encode() []byte { return slices.Clone(o.raw) }
 
-// Sign builds an operation and signs it with key.
+// Sign створює операцію й підписує її ключем key.
 func Sign(key ed25519.PrivateKey, body Body) (*Op, error) {
 	body.Parents = slices.Clone(body.Parents)
 	body.Payload = slices.Clone(body.Payload)
@@ -104,8 +104,8 @@ func Sign(key ed25519.PrivateKey, body Body) (*Op, error) {
 	return o, nil
 }
 
-// Decode parses an operation and checks its format and signature. It accepts
-// only the deterministic encoding.
+// Decode розбирає операцію й перевіряє її формат і підпис. Приймає лише
+// детерміноване кодування.
 func Decode(raw []byte) (*Op, error) {
 	if len(raw) > maxOpSize {
 		return nil, ErrPayloadTooLarge
@@ -125,14 +125,14 @@ func Decode(raw []byte) (*Op, error) {
 	return o, nil
 }
 
-// seal stores the final encoding and the ID derived from it.
+// seal зберігає остаточне кодування та обчислений із нього ID.
 func (o *Op) seal(raw []byte) {
 	o.raw = raw
 	o.id = sha256.Sum256(raw)
 }
 
-// check verifies everything that can be judged from the operation alone,
-// except the signature, and parses the payloads core understands.
+// check перевіряє все, що видно із самої операції, крім підпису, і розбирає ті
+// payload, які розуміє core.
 func (o *Op) check() error {
 	b := &o.body
 	if len(b.Payload) > MaxPayload {
@@ -176,7 +176,7 @@ func (o *Op) checkGenesis() error {
 	if err != nil {
 		return err
 	}
-	// Otherwise anyone could create a space in someone else's name.
+	// Інакше будь-хто міг би створити простір від чужого імені.
 	if m.Owner != o.author {
 		return fmt.Errorf("%w: not signed by the owner", ErrBadManifest)
 	}

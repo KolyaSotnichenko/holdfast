@@ -2,10 +2,9 @@ package core
 
 import "fmt"
 
-// This file implements the small part of deterministic CBOR (RFC 8949,
-// section 4.2) that the formats of this package need. Maps have text keys and
-// every map is read with its keys in one fixed order, so each value has exactly
-// one accepted encoding.
+// Тут реалізовано малу частину детермінованого CBOR (RFC 8949, розділ 4.2),
+// потрібну форматам цього пакета. Ключі в мапах текстові й читаються в одному
+// сталому порядку, тому кожне значення має рівно одне прийнятне кодування.
 
 const (
 	majorUint  = 0
@@ -50,8 +49,8 @@ func appendBool(b []byte, v bool) []byte {
 	return append(b, cborFalse)
 }
 
-// reader consumes CBOR from data. The first error sticks and later reads
-// return zero values, so callers check err once at the end.
+// reader читає CBOR із data. Перша помилка запам'ятовується, і далі всі читання
+// повертають нульові значення, тому err досить перевірити один раз наприкінці.
 type reader struct {
 	data []byte
 	err  error
@@ -67,7 +66,7 @@ func (r *reader) malformed(format string, args ...any) {
 	r.fail(fmt.Errorf("%w: %s", ErrMalformed, fmt.Sprintf(format, args...)))
 }
 
-// take returns the next n bytes. They alias the input.
+// take повертає наступні n байтів. Вони вказують на вхідні дані.
 func (r *reader) take(n uint64) []byte {
 	if r.err != nil {
 		return nil
@@ -81,8 +80,8 @@ func (r *reader) take(n uint64) []byte {
 	return v
 }
 
-// head reads an item head of the given major type and returns its argument,
-// which must use the shortest form.
+// head читає заголовок елемента заданого типу й повертає його аргумент, який
+// має бути в найкоротшій формі.
 func (r *reader) head(major byte) uint64 {
 	first := r.take(1)
 	if r.err != nil {
@@ -105,7 +104,7 @@ func (r *reader) head(major byte) uint64 {
 	for _, c := range r.take(size) {
 		n = n<<8 | uint64(c)
 	}
-	// The smallest value that needs this many bytes.
+	// Найменше значення, якому потрібно стільки байтів.
 	least := uint64(24)
 	if size > 1 {
 		least = 1 << (size * 4)
@@ -120,7 +119,7 @@ func (r *reader) text() string { return string(r.take(r.head(majorText))) }
 
 func (r *reader) bytes() []byte { return r.take(r.head(majorBytes)) }
 
-// fixed fills dst from a byte string of exactly that length.
+// fixed заповнює dst із рядка байтів точно такої довжини.
 func (r *reader) fixed(dst []byte) {
 	v := r.bytes()
 	if r.err == nil && len(v) != len(dst) {
@@ -142,14 +141,14 @@ func (r *reader) bool() bool {
 	return v[0] == cborTrue
 }
 
-// key reads a map key that must be name.
+// key читає ключ мапи, який має дорівнювати name.
 func (r *reader) key(name string) {
 	if got := r.text(); r.err == nil && got != name {
 		r.malformed("map key %q, want %q", got, name)
 	}
 }
 
-// done checks that all input was consumed and returns the first error.
+// done перевіряє, що вхід прочитано повністю, і повертає першу помилку.
 func (r *reader) done() error {
 	if r.err == nil && len(r.data) != 0 {
 		r.malformed("%d trailing bytes", len(r.data))

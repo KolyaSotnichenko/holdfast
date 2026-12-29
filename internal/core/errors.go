@@ -3,21 +3,32 @@ package core
 import "errors"
 
 var (
-	// ErrMalformed means the bytes are not the one deterministic encoding of
-	// a well-formed operation or payload.
+	// ErrMalformed: байти не є єдиним детермінованим кодуванням правильної
+	// операції чи payload.
 	ErrMalformed = errors.New("core: malformed encoding")
-	// ErrVersion means the operation uses an unknown format version.
+	// ErrVersion: невідома версія формату.
 	ErrVersion = errors.New("core: unsupported version")
-	// ErrBadSignature means the signature does not match the author and body.
+	// ErrBadSignature: підпис не відповідає автору й тілу операції.
 	ErrBadSignature = errors.New("core: bad signature")
-	// ErrPayloadTooLarge means the payload exceeds MaxPayload.
+	// ErrPayloadTooLarge: payload більший за MaxPayload.
 	ErrPayloadTooLarge = errors.New("core: payload too large")
-	// ErrBadParents means the parent list breaks OP-1, OP-3 or OP-4.
+	// ErrBadParents: список батьків порушує OP-1, OP-3 або OP-4.
 	ErrBadParents = errors.New("core: bad parents")
-	// ErrBadKind means the operation kind is unknown.
+	// ErrBadKind: невідомий тип операції.
 	ErrBadKind = errors.New("core: bad kind")
-	// ErrBadManifest means the genesis operation or its manifest is invalid.
+	// ErrBadManifest: genesis або його маніфест неправильний.
 	ErrBadManifest = errors.New("core: bad manifest")
-	// ErrBadACL means the payload of an acl operation is invalid.
+	// ErrBadACL: неправильний payload acl-операції.
 	ErrBadACL = errors.New("core: bad acl payload")
+)
+
+// Помилки, які залежать від простору операції.
+var (
+	// ErrWrongSpace: операція належить іншому простору.
+	ErrWrongSpace = errors.New("core: operation from another space")
+	// ErrInvalidParent: одного з предків відхилено, тож операція ніколи не
+	// стане валідною.
+	ErrInvalidParent = errors.New("core: invalid parent")
+	// ErrForbidden: автор не мав права створити цю операцію.
+	ErrForbidden = errors.New("core: forbidden")
 )
