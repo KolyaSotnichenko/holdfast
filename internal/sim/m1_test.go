@@ -208,17 +208,24 @@ func TestREP8MutualSurplusKeepsACopy(t *testing.T) {
 		if _, err := c.Owner.Client().SetHosts(c.Space, grants); err != nil {
 			t.Fatal(err)
 		}
-		c.Run(90 * time.Second)
 	}
 	pool(b)
-	pool(a, b) // тепер активний A, а зайвий B
+	c.Run(90 * time.Second)
 	c.wantHolders(t, a, b)
-	c.Filter = func(from, to *Node, m net.Message) bool {
-		_, ping := m.(*net.Ping)
-		_, pong := m.(*net.Pong)
-		return from != a || to != b || !ping && !pong
+	c.Filter = func(from, to *Node, m net.Message) net.Message {
+		if from == a && to == b {
+			switch m.(type) {
+			case *net.Ping:
+				return &net.Ping{}
+			case *net.Pong:
+				return &net.Pong{}
+			}
+		}
+		return m
 	}
-	// Завеликий запис бачить лише A, після чого клієнт зникає.
+	// Тепер активний A, а зайвий B. Завеликий запис бачить лише A, після чого клієнт
+	// зникає, тож зайвими обидва стають майже водночас.
+	pool(a, b)
 	big := c.Write(c.Owner, make([]byte, 12_000))
 	c.until(t, time.Minute, "quota refusal", func() bool {
 		_, code := c.Owner.Client().Status(c.Space)
@@ -240,6 +247,21 @@ func TestREP8MutualSurplusKeepsACopy(t *testing.T) {
 	c.Filter, c.Net.MinLatency, c.Net.MaxLatency = nil, 10*time.Millisecond, 100*time.Millisecond
 	c.Run(30 * time.Minute)
 	c.wantHolders(t, b)
+}
+
+// Повільна мережа не робить чесний хост ненадійним (REP-8a): відповідь, яка йде довше
+// за крок heartbeat, теж рахується.
+func TestSlowHostPassesAudit(t *testing.T) {
+	c := newTest(t, Options{Hosts: 5})
+	c.writeAndSave(t, 5)
+	c.Net.MinLatency, c.Net.MaxLatency = 7*time.Second, 9*time.Second
+	c.Run(3 * time.Hour)
+	for _, h := range c.Hosts {
+		if c.Owner.Client().Unreliable(c.Space, h.ID) {
+			t.Errorf("%s is marked unreliable", h.Name)
+		}
+	}
+	c.wantHolders(t, c.Ranked()[:3]...)
 }
 
 // T-REP-9 (REP-5a): хост повертається з порожнім диском і тим самим ключем.

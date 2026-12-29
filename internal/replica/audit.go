@@ -77,7 +77,11 @@ func (a *auditor) start(host net.NodeID, space core.ID, ids []core.ID) {
 }
 
 func (a *auditor) ask(x *audit) {
-	x.nonce, x.answered = newNonce(a.env.Rand), false
+	if x.answered || x.nonce == [32]byte{} {
+		x.nonce, x.answered = newNonce(a.env.Rand), false
+	}
+	// Повтор без відповіді має той самий nonce, щоб запізніла відповідь теж
+	// рахувалася.
 	a.env.Send(x.at.host, &net.Challenge{Space: x.at.space, Nonce: x.nonce, IDs: x.ids})
 }
 

@@ -82,11 +82,13 @@ func (h *Host) newCheck(sp *held, now time.Time) *holdCheck {
 
 // askHold просить довести наступну частину операцій.
 func (h *Host) askHold(sp *held, t *holdTarget) {
-	ids := sp.Graph().Since(t.confirmed)
-	if len(ids) == 0 {
-		return
+	if t.ids == nil { // інакше повторюємо запит, на який ще немає відповіді
+		ids := sp.Graph().Since(t.confirmed)
+		if len(ids) == 0 {
+			return
+		}
+		t.ids, t.nonce = ids[:min(len(ids), net.MaxChallenge)], newNonce(h.env.Rand)
 	}
-	t.ids, t.nonce = ids[:min(len(ids), net.MaxChallenge)], newNonce(h.env.Rand)
 	h.env.Send(t.node, &net.Challenge{Space: sp.ID(), Nonce: t.nonce, IDs: t.ids, Hold: true})
 }
 
@@ -98,7 +100,10 @@ func (c *holdCheck) proof(h *Host, sp *held, from net.NodeID, m *net.Proof) bool
 		}
 		if m.Promise && proves(sp.Graph(), t.nonce, t.ids, m) {
 			t.confirmed += len(t.ids)
+			t.ids = nil
 			h.askHold(sp, t)
+		} else {
+			t.ids = nil // спитаємо знову з наступним heartbeat
 		}
 		return true
 	}

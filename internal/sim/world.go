@@ -95,7 +95,7 @@ type World struct {
 
 	Traffic map[string]int // надіслані байти за типом повідомлення
 	Check   *Checker
-	Filter  func(from, to *Node, m net.Message) bool // якщо задано, доставляє лише те, де true
+	Filter  func(from, to *Node, m net.Message) net.Message // якщо задано, підміняє повідомлення, nil губить
 
 	rng    *rand.Rand
 	now    time.Time
@@ -363,8 +363,11 @@ func (w *World) send(from *Node, to net.NodeID, raw []byte) {
 		start = start.Add(time.Duration(float64(len(raw)) / w.Net.Bandwidth * float64(time.Second)))
 		from.freeAt = start
 	}
-	if w.Filter != nil && !w.Filter(from, dst, m) {
-		return
+	if w.Filter != nil {
+		if m = w.Filter(from, dst, m); m == nil {
+			return
+		}
+		raw = net.Encode(m)
 	}
 	copies := 1
 	if w.rng.Float64() < w.Net.Duplicate {
