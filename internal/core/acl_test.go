@@ -190,22 +190,57 @@ func TestACL3RevokedAuthorCanBackdate(t *testing.T) {
 	s.add(g, s.data(writer, "backdated", grant))
 }
 
-// Тести нижче фіксують наслідки ACL-2, ACL-3 та ACL-5, про які SPEC не каже.
-// Див. docs/SPEC_QUESTIONS.md, Q-1 та Q-2.
-
-func TestGapAdminRemovesAdminByBackdating(t *testing.T) {
+// T-ACL-4 (ACL-3a).
+func TestACL4AdminCannotTouchAdminByBackdating(t *testing.T) {
 	mallory, victim := testKey(2), testKey(3)
 	s := newSpace(t, nil)
 	a := s.grant(s.owner, mallory, RoleAdmin, s.genesis)
 	b := s.grant(s.owner, victim, RoleAdmin, a)
-	g := s.graph()
-	s.add(g, a, b)
-	s.reject(g, s.revoke(mallory, victim, b), ErrForbidden)
-	s.wantRole(g, victim, RoleAdmin)
-	s.add(g, s.revoke(mallory, victim, a)) // вдає, що не бачила b
-	s.wantRole(g, victim, RoleNone)
+	// Обидві операції вдають, що не бачили призначення b.
+	revoke := s.revoke(mallory, victim, a)
+	for i := range 20 { // різні ID, щоб видача стала й перед b, і після неї
+		demote := s.grant(mallory, victim, RoleWriter, a, s.data(mallory, string(rune('a'+i)), a))
+		for _, ops := range [][]*Op{{b, revoke}, {revoke, b}} {
+			g := s.graph()
+			s.add(g, a)
+			s.add(g, ops...)
+			s.wantRole(g, victim, RoleAdmin)
+			s.add(g, s.data(mallory, string(rune('a'+i)), a), demote)
+			s.wantRole(g, victim, RoleAdmin)
+			// Власник і далі може зняти адміна.
+			s.add(g, s.revoke(s.owner, victim, b))
+			s.wantRole(g, victim, RoleNone)
+		}
+	}
 }
 
+// ACL-3a: якщо власник сам понизив адміна, відкликання від іншого адміна не
+// може повернути стару роль.
+func TestAdminRevocationNeverRaisesRole(t *testing.T) {
+	admin, target := testKey(2), testKey(3)
+	s := newSpace(t, nil)
+	a := s.grant(s.owner, admin, RoleAdmin, s.genesis)
+	revoke := s.revoke(admin, target, a)
+	for i := range 20 {
+		up := s.grant(s.owner, target, RoleAdmin, revoke, s.data(s.owner, string(rune('a'+i)), a))
+		down := s.grant(s.owner, target, RoleWriter, a)
+		if up.ID().Compare(down.ID()) > 0 {
+			continue
+		}
+		g := s.graph()
+		s.add(g, a, revoke, s.data(s.owner, string(rune('a'+i)), a), up, down)
+		order := g.Order()
+		if slices.Index(order, up.ID()) > slices.Index(order, down.ID()) {
+			continue // остання видача власника справді admin
+		}
+		s.wantRole(g, target, RoleNone)
+		return
+	}
+	t.Fatal("не знайшлося потрібного порядку")
+}
+
+// Тест нижче фіксує наслідок ACL-5, про який SPEC не каже.
+// Див. docs/SPEC_QUESTIONS.md, Q-2.
 func TestGapRevokedAdminGrantsByBackdating(t *testing.T) {
 	mallory, friend := testKey(2), testKey(3)
 	s := newSpace(t, nil)

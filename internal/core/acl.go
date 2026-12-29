@@ -89,7 +89,7 @@ func (g *Graph) Role(key PublicKey) Role {
 	return g.roleIn(unionACL(sets), key)
 }
 
-// roleIn повертає роль ключа після acl-операцій із set (ACL-3).
+// roleIn повертає роль ключа після acl-операцій із set (ACL-3, ACL-3a).
 func (g *Graph) roleIn(set *aclSet, key PublicKey) Role {
 	if key == g.manifest.Owner {
 		return RoleOwner
@@ -97,7 +97,12 @@ func (g *Graph) roleIn(set *aclSet, key PublicKey) Role {
 	if role, ok := set.roles[key]; ok {
 		return role
 	}
-	role := g.resolveRole(set, key)
+	// Хто є адміном, вирішують лише операції власника. Решту ролей визначають
+	// усі операції, крім видач admin.
+	role := g.resolveRole(set, key, func(op *Op) bool { return op.author == g.manifest.Owner })
+	if role != RoleAdmin {
+		role = g.resolveRole(set, key, func(op *Op) bool { return op.acl.Role != RoleAdmin })
+	}
 	if set.roles == nil {
 		set.roles = map[PublicKey]Role{}
 	}
@@ -105,12 +110,16 @@ func (g *Graph) roleIn(set *aclSet, key PublicKey) Role {
 	return role
 }
 
-func (g *Graph) resolveRole(set *aclSet, key PublicKey) Role {
+// resolveRole застосовує ACL-3 до тих операцій із set про ключ key, які пропускає
+// counts.
+func (g *Graph) resolveRole(set *aclSet, key PublicKey, counts func(*Op) bool) Role {
 	var grants, revokes []int
 	for _, i := range set.ops {
-		if change := g.nodes[i].op.acl; change.Key != key {
+		op := g.nodes[i].op
+		if op.acl.Key != key || !counts(op) {
 			continue
-		} else if change.Revoke {
+		}
+		if op.acl.Revoke {
 			revokes = append(revokes, i)
 		} else {
 			grants = append(grants, i)
