@@ -92,6 +92,9 @@ func (h *Host) Space(id core.ID) *sync.Space {
 	return nil
 }
 
+// Spaces повертає простори, які хост зберігає.
+func (h *Host) Spaces() []core.ID { return h.ids() }
+
 // Status повертає стан простору з погляду цього хоста.
 func (h *Host) Status(id core.ID) (SpaceStatus, bool) {
 	sp := h.spaces[id]
@@ -118,14 +121,21 @@ func (h *Host) Leave(grant *core.Grant) {
 
 // BlockSpace забороняє простір і одразу видаляє його (HOST-5).
 func (h *Host) BlockSpace(id core.ID) {
-	h.consents.blocked[id] = true
+	h.consents.setBlocked(id, true)
 	h.leaveBlocked()
 }
 
 // BlockOwner забороняє всі простори власника (HOST-5).
 func (h *Host) BlockOwner(owner core.PublicKey) {
-	h.consents.banned[owner] = true
+	h.consents.setBanned(owner, true)
 	h.leaveBlocked()
+}
+
+// Unblock знімає заборону з простору або власника. Скасовані згоди не повертаються:
+// потрібна нова.
+func (h *Host) Unblock(key [32]byte) {
+	h.consents.setBlocked(key, false)
+	h.consents.setBanned(key, false)
 }
 
 func (h *Host) leaveBlocked() {
@@ -143,7 +153,7 @@ func (h *Host) leaveBlocked() {
 			default:
 				// Згода для власника діє й на інші його простори, тож її не
 				// скасовуємо, а кажемо, що цей простір більше не вміщуємо.
-				h.consents.full[fullKey{grant.ID(), id}] = true
+				h.consents.markFull(grant, id)
 			}
 		}
 	}
@@ -188,6 +198,22 @@ func (h *Host) Handle(from net.NodeID, raw []byte) {
 	}
 }
 
+// Межі пам'яті, яку можуть зайняти незнайомці (NET-6).
+const (
+	maxUnfounded = 64   // просторів, для яких ще немає genesis
+	maxSubs      = 1024 // підписаних вузлів на простір
+	maxScores    = 4096
+)
+
+func (h *Host) unfounded() (n int) {
+	for _, sp := range h.spaces {
+		if sp.Graph() == nil {
+			n++
+		}
+	}
+	return n
+}
+
 func (h *Host) handleHeads(from net.NodeID, m *net.Heads) {
 	sp := h.spaces[m.Space]
 	if sp == nil {
@@ -201,11 +227,16 @@ func (h *Host) handleHeads(from net.NodeID, m *net.Heads) {
 			h.env.Send(from, &net.Refuse{Space: m.Space, Code: net.CodeNoConsent})
 			return
 		}
+		if h.unfounded() >= maxUnfounded {
+			return // NET-6: запрошення повторять
+		}
 		// Доки не прийшов genesis і Admit не дав згоди, на диск нічого не пишемо.
 		sp = h.newHeld(m.Space)
 		h.spaces[m.Space] = sp
 	}
-	sp.subs[from] = h.env.Clock.Now()
+	if _, known := sp.subs[from]; known || len(sp.subs) < maxSubs {
+		sp.subs[from] = h.env.Clock.Now()
+	}
 	sp.HandleHeads(from, m)
 }
 
@@ -454,11 +485,8 @@ func (hh *hostHandler) Room(s *sync.Space, from net.NodeID, size int) net.Code {
 		}
 	}
 	if uint64(used+size) > grant.Quota {
-		key := fullKey{grant.ID(), s.ID()}
-		if !h.consents.full[key] {
-			h.consents.full[key] = true
-			h.view.learn(h.self, h.state())
-		}
+		h.consents.markFull(grant, s.ID())
+		h.view.learn(h.self, h.state())
 		return net.CodeQuota
 	}
 	return ""
@@ -494,7 +522,9 @@ func (hh *hostHandler) Rejected(s *sync.Space, id core.ID, from net.NodeID, err 
 		delete(sp.waiters, id)
 	}
 	if !errors.Is(err, sync.ErrEvicted) {
-		h.score[from]--
+		if _, known := h.score[from]; known || len(h.score) < maxScores {
+			h.score[from]--
+		}
 		h.obs(Event{Kind: EventRejected, Space: s.ID(), Op: id, Node: from, Err: err})
 	}
 }

@@ -229,6 +229,25 @@ func Decode(raw []byte) (Message, error) {
 	return m, nil
 }
 
+// ProtocolOf каже, якому протоколу належить закодоване повідомлення, не розбираючи
+// його далі. Для невідомого типу повертає порожній рядок.
+func ProtocolOf(raw []byte) Protocol {
+	r := cbor.NewReader(raw)
+	switch tag := r.Head(cbor.MajorUint); {
+	case r.Err() != nil:
+		return ""
+	case tag == 1 || tag == 2:
+		return ProtoHost
+	case tag >= 3 && tag <= 5:
+		return ProtoSync
+	case tag == 6 || tag == 7:
+		return ProtoStore
+	case tag == 8 || tag == 9:
+		return ProtoAudit
+	}
+	return ""
+}
+
 // codec описує поля один раз для обох напрямків: пише в out або, якщо задано in,
 // читає з нього.
 type codec struct {

@@ -30,6 +30,9 @@ func TestMessagesRoundTrip(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, m) {
 			t.Errorf("%s: got %+v, %v, want %+v", m.Name(), got, err, m)
 		}
+		if p := ProtocolOf(Encode(m)); p != m.Protocol() {
+			t.Errorf("%s: ProtocolOf = %q, want %q", m.Name(), p, m.Protocol())
+		}
 	}
 }
 

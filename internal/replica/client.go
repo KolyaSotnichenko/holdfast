@@ -12,6 +12,9 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/sync"
 )
 
+// maxKnown обмежує кількість хостів-підказок на простір.
+const maxKnown = 64
+
 // ErrUnknownSpace: клієнт ще не має genesis цього простору.
 var ErrUnknownSpace = errors.New("replica: unknown space")
 
@@ -34,7 +37,7 @@ type Client struct {
 // opened це простір, відкритий у клієнті.
 type opened struct {
 	*sync.Space
-	known     []net.NodeID // хости, відомі до першої операції hosts
+	known     []net.NodeID // хости-підказки (LC-3b)
 	queue     []*write     // за порядком створення
 	acks      map[core.ID]map[net.NodeID]bool
 	retries   map[net.NodeID]*retry
@@ -123,10 +126,17 @@ func (c *Client) Create(m core.Manifest) (*core.Op, error) {
 	return op, c.enqueue(c.space(op.ID()), op)
 }
 
-// Open приєднує простір, який уже хтось створив. hosts це підказка, де шукати.
+// Spaces повертає простори, відкриті в клієнті.
+func (c *Client) Spaces() []core.ID { return c.ids() }
+
+// Open приєднує простір, який уже хтось створив, або додає підказки до вже
+// відкритого. hosts каже, де шукати. Довіряти їм не потрібно (LC-3b).
 func (c *Client) Open(id core.ID, hosts []net.NodeID) {
 	sp := c.space(id)
-	sp.known = slices.Clone(hosts)
+	sp.known = uniqueExcept(append(slices.Clone(hosts), sp.known...), c.self)
+	if len(sp.known) > maxKnown {
+		sp.known = uniqueExcept(slices.Clone(hosts[:min(len(hosts), maxKnown)]), c.self)
+	}
 	for _, n := range hosts {
 		sp.Announce(n, false, false)
 	}
@@ -192,6 +202,18 @@ func (c *Client) Queued(id core.ID) (total, unsaved int) {
 	return len(sp.queue), unsaved
 }
 
+// Receipts повертає, скільки хостів чинного пулу підтвердили операцію.
+func (c *Client) Receipts(space, op core.ID) (n int) {
+	if sp := c.spaces[space]; sp != nil && sp.Graph() != nil {
+		for _, h := range hostsOf(sp.Graph().Pool()) {
+			if sp.acks[op][h] {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // Status повертає стан простору й останню відмову хоста.
 func (c *Client) Status(id core.ID) (SpaceStatus, net.Code) {
 	sp := c.spaces[id]
@@ -199,6 +221,16 @@ func (c *Client) Status(id core.ID) (SpaceStatus, net.Code) {
 		return SpaceStatus{Degraded: true}, ""
 	}
 	return c.view.spaceStatus(sp.Graph()), sp.refused
+}
+
+// Reachable каже, чи відповідає хоч один активний хост простору.
+func (c *Client) Reachable(id core.ID) bool {
+	sp := c.spaces[id]
+	return sp != nil && sp.Graph() != nil && c.reachable(sp)
+}
+
+func (c *Client) reachable(sp *opened) bool {
+	return slices.ContainsFunc(c.view.active(sp.Graph()), func(n net.NodeID) bool { return c.view.status(n) == Alive })
 }
 
 // Unreliable каже, чи провалив хост останній аудит.
@@ -401,6 +433,9 @@ func (c *Client) heartbeat() {
 		hosts := sp.known
 		if sp.Graph() != nil {
 			hosts = c.view.active(sp.Graph())
+			if !c.reachable(sp) {
+				hosts = uniqueExcept(append(hosts, sp.known...), c.self)
+			}
 		}
 		if now.Sub(sp.announced) >= c.cfg.HeadsEvery || sp.Graph() == nil {
 			sp.announced = now
