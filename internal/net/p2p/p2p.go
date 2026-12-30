@@ -1,0 +1,429 @@
+// Package p2p це Transport поверх libp2p: QUIC і TCP, пошук адрес і DHT (розділ 14
+// SPEC). Він лише доставляє байти: кому довіряти, вирішує логіка вище.
+package p2p
+
+import (
+	"context"
+	"crypto/ed25519"
+	"errors"
+	"fmt"
+	"io"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/libp2p/go-libp2p"
+	dht "github.com/libp2p/go-libp2p-kad-dht"
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/event"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
+	"github.com/libp2p/go-libp2p/core/protocol"
+	"github.com/libp2p/go-libp2p/p2p/security/noise"
+	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
+	"github.com/libp2p/go-libp2p/p2p/transport/quicreuse"
+	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
+	ma "github.com/multiformats/go-multiaddr"
+
+	"github.com/KolyaSotnichenko/holdfast/internal/core"
+	"github.com/KolyaSotnichenko/holdfast/internal/net"
+)
+
+// Config описує вузол мережі.
+type Config struct {
+	Key       ed25519.PrivateKey
+	Listen    []string // порожній у клієнта: він лише ініціює з'єднання (LC-5)
+	Announce  []string // додаткові адреси, наприклад зовнішня адреса за NAT
+	Bootstrap []string // адреси з /p2p/, через які вузол входить у DHT
+	BookPath  string   // файл адресної книги, порожній: лише в пам'яті
+
+	// Logf отримує події мережі, корисні для діагностики. Може бути nil.
+	Logf func(format string, args ...any)
+}
+
+// Transport реалізує net.Transport.
+type Transport struct {
+	host    host.Host
+	dht     *dht.IpfsDHT
+	book    *book
+	boot    []peer.AddrInfo
+	logf    func(string, ...any)
+	handler func(net.NodeID, []byte)
+
+	ctx    context.Context
+	cancel context.CancelFunc
+	wg     sync.WaitGroup
+
+	mu    sync.Mutex
+	out   map[route]*outbox
+	peers map[peer.ID]*remote
+}
+
+var _ net.Transport = (*Transport)(nil)
+
+// New запускає вузол мережі. handler отримує кожне повідомлення разом зі справжнім
+// відправником, з багатьох горутин одночасно. Доки він не повернувся, з того самого
+// потоку нічого не читається.
+func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, err error) {
+	key, err := crypto.UnmarshalEd25519PrivateKey(cfg.Key)
+	if err != nil {
+		return nil, err
+	}
+	boot, err := parseAddrs(cfg.Bootstrap)
+	if err != nil {
+		return nil, err
+	}
+	var announce []ma.Multiaddr
+	for _, s := range cfg.Announce {
+		a, err := ma.NewMultiaddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("p2p: bad announce address %q: %w", s, err)
+		}
+		announce = append(announce, a)
+	}
+	t := &Transport{boot: boot, logf: cfg.Logf, handler: handler, out: map[route]*outbox{}, peers: map[peer.ID]*remote{}}
+	if t.logf == nil {
+		t.logf = func(string, ...any) {}
+	}
+	if t.book, err = openBook(cfg.BookPath); err != nil {
+		return nil, err
+	}
+	t.ctx, t.cancel = context.WithCancel(context.Background())
+	defer func() {
+		if err != nil {
+			t.Close()
+		}
+	}()
+	opts := []libp2p.Option{
+		libp2p.Identity(key),
+		libp2p.Security(noise.ID, noise.New),
+		libp2p.QUICReuse(quicreuse.NewConnManager),
+		libp2p.Transport(libp2pquic.NewTransport),
+		libp2p.Transport(tcp.NewTCPTransport),
+		libp2p.DisableRelay(),
+		libp2p.DisableMetrics(),
+		libp2p.UserAgent("holdfast"),
+		libp2p.AddrsFactory(func(addrs []ma.Multiaddr) []ma.Multiaddr {
+			return ma.Unique(append(slices.Clone(announce), addrs...))
+		}),
+	}
+	mode := dht.ModeServer
+	if len(cfg.Listen) == 0 {
+		opts = append(opts, libp2p.NoListenAddrs)
+		mode = dht.ModeClient
+	} else {
+		opts = append(opts, libp2p.ListenAddrStrings(cfg.Listen...))
+	}
+	if t.host, err = libp2p.New(opts...); err != nil {
+		return nil, fmt.Errorf("p2p: %w", err)
+	}
+	if t.dht, err = dht.New(t.host, dht.Mode(mode), dht.ProtocolPrefix("/holdfast"), dht.DisableValues(),
+		dht.BootstrapPeers(boot...)); err != nil {
+		return nil, fmt.Errorf("p2p: %w", err)
+	}
+	for _, p := range net.Protocols {
+		t.host.SetStreamHandler(protocol.ID(p), func(s network.Stream) { t.receive(p, s) })
+	}
+	t.host.SetStreamHandler(protoPeers, t.answerPeers)
+	sub, err := t.host.EventBus().Subscribe(new(event.EvtPeerIdentificationCompleted))
+	if err != nil {
+		return nil, err
+	}
+	t.goDo(func() { t.watchIdentified(sub) })
+	t.goDo(t.joinDHT)
+	return t, nil
+}
+
+func (t *Transport) goDo(f func()) {
+	t.wg.Go(f)
+}
+
+// Close закриває всі з'єднання й чекає, доки зупиняться всі горутини, крім
+// обробників вхідних потоків.
+func (t *Transport) Close() error {
+	t.mu.Lock() // після цього Send не створить нових горутин
+	t.cancel()
+	t.mu.Unlock()
+	var errs []error
+	if t.dht != nil {
+		errs = append(errs, t.dht.Close())
+	}
+	if t.host != nil {
+		errs = append(errs, t.host.Close())
+	}
+	t.wg.Wait()
+	return errors.Join(errs...)
+}
+
+// peerID переводить NodeID в ідентифікатор libp2p.
+func peerID(n net.NodeID) (peer.ID, error) {
+	key, err := crypto.UnmarshalEd25519PublicKey(n[:])
+	if err != nil {
+		return "", err
+	}
+	return peer.IDFromPublicKey(key)
+}
+
+// nodeID робить зворотне. Вузли з ключами іншого типу для нас не існують.
+func nodeID(p peer.ID) (n net.NodeID, ok bool) {
+	key, err := p.ExtractPublicKey()
+	if err != nil || key.Type() != crypto.Ed25519 {
+		return n, false
+	}
+	raw, err := key.Raw()
+	if err != nil || len(raw) != len(n) {
+		return n, false
+	}
+	return net.NodeID(raw), true
+}
+
+// parseAddrs розбирає адреси вигляду /ip4/…/p2p/ID.
+func parseAddrs(list []string) ([]peer.AddrInfo, error) {
+	var addrs []ma.Multiaddr
+	for _, s := range list {
+		a, err := ma.NewMultiaddr(s)
+		if err != nil {
+			return nil, fmt.Errorf("p2p: bad address %q: %w", s, err)
+		}
+		addrs = append(addrs, a)
+	}
+	infos, err := peer.AddrInfosFromP2pAddrs(addrs...)
+	if err != nil {
+		return nil, fmt.Errorf("p2p: address needs /p2p/ID: %w", err)
+	}
+	return infos, nil
+}
+
+// Addrs повертає власні адреси разом із /p2p/ID. У клієнта їх немає.
+func (t *Transport) Addrs() []string { return fullAddrs(t.host.ID(), t.host.Addrs()) }
+
+// AddrsOf повертає відомі адреси вузла з адресної книги.
+func (t *Transport) AddrsOf(n net.NodeID) []string {
+	id, err := peerID(n)
+	if err != nil {
+		return nil
+	}
+	return fullAddrs(id, t.book.get(id))
+}
+
+func fullAddrs(id peer.ID, addrs []ma.Multiaddr) []string {
+	if len(addrs) == 0 {
+		return nil // libp2p повернула б саме /p2p/ID
+	}
+	full, err := peer.AddrInfoToP2pAddrs(&peer.AddrInfo{ID: id, Addrs: addrs})
+	if err != nil {
+		return nil
+	}
+	out := make([]string, len(full))
+	for i, a := range full {
+		out[i] = a.String()
+	}
+	return out
+}
+
+// AddAddrs додає до книги адреси, отримані від користувача (OPS-5), і повертає
+// вузли, яких вони стосуються.
+func (t *Transport) AddAddrs(list []string) ([]net.NodeID, error) {
+	infos, err := parseAddrs(list)
+	if err != nil {
+		return nil, err
+	}
+	var nodes []net.NodeID
+	for _, info := range infos {
+		if n, ok := nodeID(info.ID); ok {
+			t.book.add(info.ID, info.Addrs...)
+			nodes = append(nodes, n)
+		}
+	}
+	return nodes, t.book.save()
+}
+
+// Connected каже, чи є зараз з'єднання з вузлом.
+func (t *Transport) Connected(n net.NodeID) bool {
+	id, err := peerID(n)
+	return err == nil && t.host.Network().Connectedness(id) == network.Connected
+}
+
+// maxFrame це найбільше повідомлення (NET-2a).
+const maxFrame = 2 << 20
+
+const (
+	outboxBytes  = 8 << 20
+	idleStream   = 2 * time.Minute
+	writeTimeout = time.Minute
+)
+
+// route це напрямок одного протоколу до одного вузла.
+type route struct {
+	to peer.ID
+	p  net.Protocol
+}
+
+// outbox це черга одного напрямку. Її обслуговує одна горутина, доки є робота.
+type outbox struct {
+	queue [][]byte
+	bytes int
+	wake  chan struct{} // місткість 1
+}
+
+// Send реалізує net.Transport. Не чекає на мережу: повідомлення, які не вміщуються
+// в чергу, губляться.
+func (t *Transport) Send(to net.NodeID, p net.Protocol, raw []byte) {
+	id, err := peerID(to)
+	if err != nil || id == t.host.ID() || len(raw) > maxFrame {
+		return
+	}
+	r := route{id, p}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.ctx.Err() != nil {
+		return
+	}
+	o := t.out[r]
+	if o == nil {
+		o = &outbox{wake: make(chan struct{}, 1)}
+		t.out[r] = o
+		t.goDo(func() { t.deliver(r, o) })
+	}
+	if o.bytes+len(raw) > outboxBytes {
+		return
+	}
+	o.queue = append(o.queue, raw)
+	o.bytes += len(raw)
+	select {
+	case o.wake <- struct{}{}:
+	default:
+	}
+}
+
+// next забирає повідомлення з черги.
+func (t *Transport) next(o *outbox) ([]byte, bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(o.queue) == 0 {
+		return nil, false
+	}
+	raw := o.queue[0]
+	o.queue[0] = nil
+	o.queue = o.queue[1:]
+	o.bytes -= len(raw)
+	return raw, true
+}
+
+// deliver надсилає чергу одного напрямку.
+func (t *Transport) deliver(r route, o *outbox) {
+	var s network.Stream
+	defer func() {
+		if s != nil {
+			s.Close()
+		}
+	}()
+	idle := time.NewTimer(idleStream)
+	defer idle.Stop()
+	for {
+		raw, ok := t.next(o)
+		if !ok {
+			idle.Reset(idleStream)
+			select {
+			case <-o.wake:
+				continue
+			case <-t.ctx.Done():
+				return
+			case <-idle.C:
+			}
+			t.mu.Lock()
+			done := len(o.queue) == 0
+			if done {
+				delete(t.out, r)
+				if !slices.ContainsFunc(net.Protocols, func(p net.Protocol) bool { return t.out[route{r.to, p}] != nil }) {
+					delete(t.peers, r.to)
+				}
+			}
+			t.mu.Unlock()
+			if done {
+				return
+			}
+			continue
+		}
+		// Старий потік міг померти разом із процесом на тому боці, тому друга
+		// спроба йде новим.
+		for range 2 {
+			if s != nil && s.Conn().IsClosed() {
+				s = nil
+			}
+			if s == nil {
+				if s = t.openStream(r); s == nil {
+					break // вузол недосяжний, повідомлення втрачено
+				}
+			}
+			s.SetWriteDeadline(time.Now().Add(writeTimeout))
+			if err := writeFrame(s, raw); err == nil {
+				break
+			}
+			s.Reset()
+			s = nil
+		}
+		if t.ctx.Err() != nil {
+			return
+		}
+	}
+}
+
+func (t *Transport) openStream(r route) network.Stream {
+	if !t.connect(r.to) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(t.ctx, dialTimeout)
+	defer cancel()
+	s, err := t.host.NewStream(network.WithNoDial(ctx, "already connected"), r.to, protocol.ID(r.p))
+	if err != nil {
+		return nil
+	}
+	s.CloseRead() // відповіді йдуть власним потоком того боку
+	return s
+}
+
+// receive читає один вхідний потік.
+func (t *Transport) receive(p net.Protocol, s network.Stream) {
+	defer s.Close()
+	from, ok := nodeID(s.Conn().RemotePeer())
+	if !ok {
+		s.Reset()
+		return
+	}
+	s.CloseWrite()
+	r := newFrameReader(s)
+	for t.ctx.Err() == nil {
+		raw, err := r.next(maxFrame)
+		if err == nil && net.ProtocolOf(raw) != p {
+			err = net.ErrMessage
+		}
+		if err != nil {
+			if !errors.Is(err, io.EOF) {
+				s.Reset()
+			}
+			return
+		}
+		t.handler(from, raw)
+	}
+}
+
+// Provide оголошує в DHT, що вузол тримає простір (NET-3). Запис живе близько двох
+// діб.
+func (t *Transport) Provide(ctx context.Context, space core.ID) error {
+	return t.dht.Provide(ctx, spaceKey(space), true)
+}
+
+// FindHosts шукає в DHT вузли, які кажуть, що тримають простір. Це лише підказка:
+// оголосити себе може хто завгодно (NET-3).
+func (t *Transport) FindHosts(ctx context.Context, space core.ID) []net.NodeID {
+	var nodes []net.NodeID
+	for info := range t.dht.FindProvidersAsync(ctx, spaceKey(space), 20) {
+		if n, ok := nodeID(info.ID); ok && info.ID != t.host.ID() {
+			t.remember(info)
+			nodes = append(nodes, n)
+		}
+	}
+	return nodes
+}

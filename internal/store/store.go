@@ -1,5 +1,5 @@
-// Package store описує збереження вузла на диск. Реалізації: симульований диск
-// (internal/sim), згодом bbolt (STORE-1).
+// Package store описує збереження вузла на диск. Реалізації: bbolt (STORE-1) і
+// симульований диск (internal/sim).
 package store
 
 import "github.com/KolyaSotnichenko/holdfast/internal/core"

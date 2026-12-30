@@ -1,5 +1,6 @@
 // Package net описує повідомлення між вузлами та інтерфейс Transport, через який
-// вони ходять (NET-4). Реалізації: симулятор (internal/sim), згодом libp2p.
+// вони ходять (NET-4). Реалізації: симулятор (internal/sim) і libp2p
+// (internal/net/p2p).
 package net
 
 import (
@@ -20,6 +21,9 @@ const (
 	ProtoHost  Protocol = "/holdfast/host/1"
 	ProtoAudit Protocol = "/holdfast/audit/1"
 )
+
+// Protocols це всі протоколи повідомлень.
+var Protocols = []Protocol{ProtoSync, ProtoStore, ProtoHost, ProtoAudit}
 
 // Transport доставляє повідомлення. Повідомлення може загубитися, прийти двічі або
 // не за чергою. Відправника автентифікує транспорт: той, хто отримує, бачить
