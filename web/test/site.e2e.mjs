@@ -15,9 +15,10 @@ const shots = process.env.SHOTS
 const listen = server => new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
 
 const server = serve(path.join(root, 'web/dist'))
-// Чужий сервер: сюди не має прийти жодного запиту.
+// Чужий сервер: сюди не має прийти жодного запиту. Сторінка називає свою іконку, бо інакше
+// Firefox сам просить /favicon.ico для вкладки, яку людина відкрила навмисно.
 const leaks = []
-const evil = createServer((req, res) => { leaks.push(req.url); res.setHeader('access-control-allow-origin', '*'); res.end('leak') })
+const evil = createServer((req, res) => { leaks.push(req.url); res.writeHead(200, { 'access-control-allow-origin': '*', 'content-type': 'text/html' }); res.end('<!doctype html><link rel="icon" href="data:,">leak') })
 const content = path.join(work, 'content')
 
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64')
