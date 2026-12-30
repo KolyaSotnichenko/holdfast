@@ -2,11 +2,13 @@ package replica
 
 import (
 	"crypto/sha256"
+	"maps"
 	"slices"
 	"time"
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
+	"github.com/KolyaSotnichenko/holdfast/internal/sync"
 )
 
 // Status це думка вузла про те, чи живий інший вузол (REP-2).
@@ -43,6 +45,7 @@ type view struct {
 	left       map[core.ID]bool // скасовані згоди
 	full       map[net.NodeID][]core.ID
 	unreliable map[hostSpace]bool
+	complete   map[hostSpace]bool // хости, які оголосили повну копію (REP-9a)
 }
 
 type hostSpace struct {
@@ -52,7 +55,8 @@ type hostSpace struct {
 
 func newView(self net.NodeID, cfg *Config, now func() time.Time) *view {
 	return &view{self: self, cfg: cfg, now: now, seen: map[net.NodeID]time.Time{}, left: map[core.ID]bool{},
-		full: map[net.NodeID][]core.ID{}, unreliable: map[hostSpace]bool{}}
+		full: map[net.NodeID][]core.ID{}, unreliable: map[hostSpace]bool{},
+		complete: map[hostSpace]bool{}}
 }
 
 // heard фіксує ознаку життя. Враховуються лише вузли, за якими стежимо.
@@ -75,8 +79,46 @@ func (v *view) watch(nodes []net.NodeID) {
 		if !keep[n] {
 			delete(v.seen, n)
 			delete(v.full, n)
+			maps.DeleteFunc(v.complete, func(k hostSpace, _ bool) bool { return k.host == n })
 		}
 	}
+}
+
+// rounds пам'ятає, скільки операцій було під час двох останніх звірок голів. Копію
+// вважаємо повною за операціями до попередньої звірки: новіші могли ще не дійти.
+type rounds struct{ last, before int }
+
+func (r *rounds) next(known int) {
+	if r.last == 0 {
+		r.last = known
+	}
+	r.before, r.last = r.last, known
+}
+
+// claimed оновлює, чи має хост повну копію, за головами, які він оголосив (REP-9a).
+func (v *view) claimed(node net.NodeID, s *sync.Space, heads []core.ID, r rounds) {
+	key := hostSpace{node, s.ID()}
+	g := s.Graph()
+	switch _, watched := v.seen[node]; {
+	case !watched || g == nil:
+	case len(heads) == 0:
+		delete(v.complete, key)
+	case slices.ContainsFunc(heads, func(id core.ID) bool { return !g.Has(id) }):
+		// Хост знає більше за нас. Порівняємо, коли наздоженемо.
+	case covers(g, heads, r.before):
+		v.complete[key] = true
+	default:
+		delete(v.complete, key)
+	}
+}
+
+// covers каже, чи є серед heads та їхніх предків перші n операцій графа.
+func covers(g *core.Graph, heads []core.ID, n int) bool {
+	have := make(map[core.ID]bool, n)
+	for _, id := range g.Ancestors(heads) {
+		have[id] = true
+	}
+	return !slices.ContainsFunc(g.Since(0)[:n], func(id core.ID) bool { return !have[id] })
 }
 
 // learn запам'ятовує, що хост сказав про себе.
@@ -161,8 +203,17 @@ func (v *view) active(g *core.Graph) []net.NodeID {
 type SpaceStatus struct {
 	Active   []net.NodeID
 	Degraded bool // придатних хостів менше за R (REP-9)
+	Copies   int  // хостів, які відповідають і мають повну копію (REP-9a)
+	Want     int  // R
 }
 
 func (v *view) spaceStatus(g *core.Graph) SpaceStatus {
-	return SpaceStatus{v.active(g), len(v.eligible(g)) < int(g.Manifest().R)}
+	hosts, want := v.eligible(g), int(g.Manifest().R)
+	st := SpaceStatus{Active: v.active(g), Degraded: len(hosts) < want, Want: want}
+	for _, h := range hosts {
+		if v.status(h) == Alive && v.complete[hostSpace{h, g.Space()}] {
+			st.Copies++
+		}
+	}
+	return st
 }

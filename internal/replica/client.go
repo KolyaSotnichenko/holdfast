@@ -43,6 +43,7 @@ type opened struct {
 	retries   map[net.NodeID]*retry
 	refused   net.Code // остання відмова
 	announced time.Time
+	rounds    rounds
 	audited   time.Time
 }
 
@@ -266,10 +267,14 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 	case *net.Heads:
 		if sp := c.spaces[m.Space]; sp != nil {
 			sp.HandleHeads(from, m)
+			c.view.claimed(from, sp.Space, m.Heads, sp.rounds)
 		}
 	case *net.Pull:
 		if sp := c.spaces[m.Space]; sp != nil {
-			sp.HandlePull(from, m)
+			if sp.HandlePull(from, m) && sp.retries[from] != nil {
+				sp.retries[from].at = time.Time{} // REP-3c: тепер хост зможе дати квитанції
+				c.push(sp)
+			}
 		}
 	case *net.Ops:
 		if sp := c.spaces[m.Space]; sp != nil {
@@ -281,6 +286,12 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 	case *net.Refuse:
 		if sp := c.spaces[m.Space]; sp != nil {
 			sp.refused = m.Code
+			if m.Code == net.CodeNotHeld && sp.Graph() != nil {
+				delete(c.view.complete, hostSpace{from, sp.ID()})
+				if slices.Contains(c.view.active(sp.Graph()), from) {
+					sp.Announce(from, true, false) // REP-3c
+				}
+			}
 		}
 	case *net.Proof:
 		if sp := c.spaces[m.Space]; sp != nil && sp.Graph() != nil {
@@ -431,16 +442,24 @@ func (c *Client) heartbeat() {
 	for _, id := range c.ids() {
 		sp := c.spaces[id]
 		hosts := sp.known
+		var active []net.NodeID
 		if sp.Graph() != nil {
-			hosts = c.view.active(sp.Graph())
+			active = c.view.active(sp.Graph())
+			hosts = slices.Clone(active)
 			if !c.reachable(sp) {
 				hosts = uniqueExcept(append(hosts, sp.known...), c.self)
 			}
 		}
-		if now.Sub(sp.announced) >= c.cfg.HeadsEvery || sp.Graph() == nil {
+		regular := now.Sub(sp.announced) >= c.cfg.HeadsEvery || sp.Graph() == nil
+		if regular {
 			sp.announced = now
-			for _, n := range hosts {
-				sp.Announce(n, false, false)
+			sp.rounds.next(sp.Len())
+		}
+		for _, n := range hosts {
+			invite := slices.Contains(active, n)
+			// Хост без повної копії питаємо частіше, щоб вона з'явилася швидше.
+			if regular || invite && !c.view.complete[hostSpace{n, id}] {
+				sp.Announce(n, invite, false) // REP-3c, SYNC-4
 			}
 		}
 		if sp.Graph() != nil && now.Sub(sp.audited) >= c.cfg.AuditEvery {
