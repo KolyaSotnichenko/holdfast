@@ -101,7 +101,8 @@ try {
 
   const reader = await phone('Читач')
   await reader.goto(link)
-  const shown = reader.frameLocator('iframe')
+  // Під час оновлення попередня сторінка лишається, доки нова не готова: дивимося на останню.
+  const shown = reader.locator('iframe').last().contentFrame()
   await shown.getByRole('heading', { name: 'Вишивка' }).waitFor({ timeout: 30_000 })
   assert.equal(await shown.locator('h1').evaluate(el => getComputedStyle(el).color), 'rgb(1, 2, 3)')
   log('інша людина відкрила його за посиланням')
