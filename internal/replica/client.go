@@ -87,12 +87,19 @@ func NewClient(node, author ed25519.PrivateKey, cfg Config, env sync.Env, obs Ob
 	}
 	for _, r := range records {
 		sp := c.space(r.Space)
+		var before []net.NodeID
+		if sp.Graph() != nil {
+			before = hostsOf(sp.Graph().Pool())
+		}
 		if err := sp.Restore(r.Raw); err != nil {
 			return nil, err
 		}
 		if op := sp.Graph().Get(r.ID); c.mine(op) && !finished[r.ID] {
 			w := newWrite(op)
 			w.local = true
+			if op.Kind() == core.KindHosts {
+				w.extra = before // хто з них був активним, після перезапуску вже не відомо
+			}
 			sp.queue = append(sp.queue, w)
 		}
 	}
@@ -315,8 +322,15 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 		c.view.learn(from, m.State)
 	case *net.Heads:
 		if sp := c.spaces[m.Space]; sp != nil {
+			key := hostSpace{from, m.Space}
+			lacked := !c.view.complete[key]
 			sp.HandleHeads(from, m)
 			c.view.claimed(from, sp.Space, m.Heads, sp.rounds)
+			if lacked && c.view.complete[key] && sp.retries[from] != nil {
+				// REP-3c: запис міг обігнати останню сторінку й отримати відмову.
+				sp.retries[from].at = time.Time{}
+				c.push(sp)
+			}
 		}
 	case *net.Pull:
 		if sp := c.spaces[m.Space]; sp != nil {

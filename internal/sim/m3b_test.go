@@ -262,3 +262,28 @@ func TestSYNC4aOwnerOfNewSpaceIsSubscribedAtOnce(t *testing.T) {
 		t.Errorf("the first record of another person took %v", took)
 	}
 }
+
+// T-REP-6d: власник без зв'язку замінив усі хости й перезапустився. Старі хости теж мають
+// дізнатися про новий пул, інакше далі приймали б записи, яких новий не бачить.
+func TestREP6dOldPoolLearnsAboutTheNewOneAfterRestart(t *testing.T) {
+	c := newTest(t, Options{Hosts: 2, R: 2, W: 2})
+	c.writeAndSave(t, 5)
+	old := c.Hosts
+	fresh := []*Node{c.AddHost("fresh1"), c.AddHost("fresh2")}
+	c.Partition(c.Owner)
+	var grants []*core.Grant
+	for _, h := range fresh {
+		grants = append(grants, c.Consent(h, core.GrantTerms{Space: c.Space}))
+	}
+	op, err := c.Owner.Client().SetHosts(c.Space, grants)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Run(time.Minute) // запис на диск клієнта
+	c.Crash(c.Owner)
+	c.Start(c.Owner)
+	c.Heal()
+	c.until(t, 3*time.Minute, "an old host knows the new pool", func() bool {
+		return old[0].Disk.Has(c.Space, op.ID()) || old[1].Disk.Has(c.Space, op.ID())
+	})
+}
