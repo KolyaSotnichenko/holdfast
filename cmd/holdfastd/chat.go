@@ -240,11 +240,7 @@ type line struct {
 
 // refresh показує все, що змінилося.
 func (s *session) refresh() error {
-	s.mu.Lock()
-	saved := s.saved
-	s.saved = nil
-	s.mu.Unlock()
-
+	var saved []core.ID
 	var lines []line
 	receipts := map[core.ID]int{}
 	var status replica.SpaceStatus
@@ -263,6 +259,11 @@ func (s *session) refresh() error {
 		for id := range s.mine {
 			receipts[id] = r.Receipts(s.space, id)
 		}
+		// Події беремо разом зі знімком, у циклі клієнта. Якби взяли раніше, збереження
+		// могло б статися між ними: черга вже порожня, а «збережено» ще не показано.
+		s.mu.Lock()
+		saved, s.saved = s.saved, nil
+		s.mu.Unlock()
 		return nil
 	})
 	if err != nil || !loaded {
