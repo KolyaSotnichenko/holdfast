@@ -76,11 +76,19 @@ func (t *Transport) connect(id peer.ID) bool {
 	if time.Now().Before(r.retryAt) {
 		return false
 	}
-	for _, find := range []func(peer.ID) []ma.Multiaddr{
+	for i, find := range []func(peer.ID) []ma.Multiaddr{
 		t.book.get,
 		t.askNeighbours,
 		t.askDHT,
 	} {
+		if i == 1 { // далі дорого, тому одночасних пошуків небагато
+			select {
+			case t.finding <- struct{}{}:
+				defer func() { <-t.finding }()
+			default:
+				return false
+			}
+		}
 		addrs := find(id)
 		if t.ctx.Err() != nil {
 			return false

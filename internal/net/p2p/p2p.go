@@ -20,6 +20,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/libp2p/go-libp2p/core/protocol"
+	rcmgr "github.com/libp2p/go-libp2p/p2p/host/resource-manager"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/quicreuse"
@@ -55,6 +56,8 @@ type Transport struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	finding chan struct{} // місткість це межа одночасних пошуків адрес
+
 	mu     sync.Mutex
 	out    map[route]*outbox
 	peers  map[peer.ID]*remote
@@ -84,7 +87,7 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 		announce = append(announce, a)
 	}
 	t := &Transport{boot: boot, logf: cfg.Logf, handler: handler, out: map[route]*outbox{}, peers: map[peer.ID]*remote{},
-		listen: map[peer.ID][]ma.Multiaddr{}}
+		listen: map[peer.ID][]ma.Multiaddr{}, finding: make(chan struct{}, maxFinding)}
 	if t.logf == nil {
 		t.logf = func(string, ...any) {}
 	}
@@ -110,6 +113,15 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 			return ma.Unique(append(slices.Clone(announce), addrs...))
 		}),
 	}
+	limits := rcmgr.DefaultLimits
+	libp2p.SetDefaultServiceLimits(&limits)
+	manager, err := rcmgr.NewResourceManager(rcmgr.NewFixedLimiter(limits.AutoScale()), rcmgr.WithLimitPerSubnet(
+		[]rcmgr.ConnLimitPerSubnet{{ConnCount: connsPerAddress, PrefixLength: 32}},
+		[]rcmgr.ConnLimitPerSubnet{{ConnCount: connsPerAddress, PrefixLength: 56}}))
+	if err != nil {
+		return nil, err
+	}
+	opts = append(opts, libp2p.ResourceManager(manager))
 	mode := dht.ModeServer
 	if len(cfg.Listen) == 0 {
 		opts = append(opts, libp2p.NoListenAddrs)
@@ -251,6 +263,11 @@ func (t *Transport) Connected(n net.NodeID) bool {
 const maxFrame = 2 << 20
 
 const (
+	// connsPerAddress це скільки з'єднань приймаємо з однієї адреси. Типово в libp2p
+	// їх 8, а за спільним NAT людей може бути більше (NET-6).
+	connsPerAddress = 64
+	maxFinding      = 32
+
 	outboxBytes  = 8 << 20
 	idleStream   = 2 * time.Minute
 	writeTimeout = time.Minute

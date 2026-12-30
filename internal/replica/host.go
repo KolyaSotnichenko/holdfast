@@ -198,6 +198,22 @@ func (h *Host) Handle(from net.NodeID, raw []byte) {
 	}
 }
 
+// Межі пам'яті, яку можуть зайняти незнайомці (NET-6).
+const (
+	maxUnfounded = 64   // просторів, для яких ще немає genesis
+	maxSubs      = 1024 // підписаних вузлів на простір
+	maxScores    = 4096
+)
+
+func (h *Host) unfounded() (n int) {
+	for _, sp := range h.spaces {
+		if sp.Graph() == nil {
+			n++
+		}
+	}
+	return n
+}
+
 func (h *Host) handleHeads(from net.NodeID, m *net.Heads) {
 	sp := h.spaces[m.Space]
 	if sp == nil {
@@ -211,11 +227,16 @@ func (h *Host) handleHeads(from net.NodeID, m *net.Heads) {
 			h.env.Send(from, &net.Refuse{Space: m.Space, Code: net.CodeNoConsent})
 			return
 		}
+		if h.unfounded() >= maxUnfounded {
+			return // NET-6: запрошення повторять
+		}
 		// Доки не прийшов genesis і Admit не дав згоди, на диск нічого не пишемо.
 		sp = h.newHeld(m.Space)
 		h.spaces[m.Space] = sp
 	}
-	sp.subs[from] = h.env.Clock.Now()
+	if _, known := sp.subs[from]; known || len(sp.subs) < maxSubs {
+		sp.subs[from] = h.env.Clock.Now()
+	}
 	sp.HandleHeads(from, m)
 }
 
@@ -501,7 +522,9 @@ func (hh *hostHandler) Rejected(s *sync.Space, id core.ID, from net.NodeID, err 
 		delete(sp.waiters, id)
 	}
 	if !errors.Is(err, sync.ErrEvicted) {
-		h.score[from]--
+		if _, known := h.score[from]; known || len(h.score) < maxScores {
+			h.score[from]--
+		}
 		h.obs(Event{Kind: EventRejected, Space: s.ID(), Op: id, Node: from, Err: err})
 	}
 }

@@ -160,13 +160,43 @@ func (s *Space) Announce(to net.NodeID, invite, reply bool) {
 
 // HandleHeads відповідає своїми головами й запитує те, чого бракує (SYNC-1).
 func (s *Space) HandleHeads(from net.NodeID, m *net.Heads) {
-	s.claims[from] = m.Heads
+	s.claim(from, m.Heads)
 	if !m.Reply {
 		s.Announce(from, false, true)
 	}
 	if s.pull == nil && s.lacks(from) {
 		s.sendPull(from, 1)
 	}
+}
+
+// maxClaims обмежує кількість вузлів, чиї голови пам'ятаємо (NET-6): нових ключів
+// зловмисник може зробити скільки завгодно.
+const maxClaims = 64
+
+// claim запам'ятовує голови вузла. Коли місця бракує, забуває когось поза пулом,
+// але хостів пулу не забуває ніколи.
+func (s *Space) claim(from net.NodeID, heads []core.ID) {
+	if _, known := s.claims[from]; !known && len(s.claims) >= maxClaims {
+		var pool []*core.Grant
+		if s.g != nil {
+			pool = s.g.Pool()
+		}
+		var victim *net.NodeID
+		for n := range s.claims {
+			if slices.ContainsFunc(pool, func(g *core.Grant) bool { return g.Host() == n }) ||
+				s.pull != nil && s.pull.from == n {
+				continue
+			}
+			if victim == nil || bytes.Compare(n[:], victim[:]) < 0 { // сталий вибір потрібен симулятору
+				victim = &n
+			}
+		}
+		if victim == nil {
+			return
+		}
+		delete(s.claims, *victim)
+	}
+	s.claims[from] = heads
 }
 
 // lacks каже, чи оголосив вузол голови, яких ми не маємо.
@@ -310,7 +340,7 @@ func (s *Space) insert(from net.NodeID, op *core.Op) net.Code {
 	}
 	if res.Status == core.StatusPending && !slices.Contains(s.claims[from], op.ID()) {
 		// Хто надіслав операцію, той має і її предків.
-		s.claims[from] = append(slices.Clone(s.claims[from]), op.ID())
+		s.claim(from, append(slices.Clone(s.claims[from]), op.ID()))
 	}
 	return ""
 }
