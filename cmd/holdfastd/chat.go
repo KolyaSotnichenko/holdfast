@@ -216,7 +216,7 @@ func (s *session) run(ctx context.Context) error {
 		if err := s.refresh(); err != nil {
 			return err
 		}
-		if leaving && s.loaded && s.unsaved == 0 {
+		if leaving && s.loaded && s.unsaved == 0 && s.client.Introduced() {
 			return nil
 		}
 		// Доки простір не завантажено, писати нікуди, тож рядки чекають.

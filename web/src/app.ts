@@ -1,6 +1,7 @@
 // Чат Holdfast у браузері. Застосунок лише показує простір, усе інше робить SDK.
 import { type Entry, Holdfast, HoldfastError, type SpaceView } from 'holdfast-sdk'
 import { copy, h, iconButton, share, toast } from './dom.ts'
+import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
 
 const root = document.querySelector('#app') as HTMLElement
@@ -28,14 +29,6 @@ const settings = {
 }
 
 const shortKey = (key: string): string => key.slice(0, 8)
-
-function plural (n: number, one: string, few: string, many: string): string {
-  const rest = n % 100
-  if (rest > 10 && rest < 20) return `${n} ${many}`
-  return `${n} ${n % 10 === 1 ? one : n % 10 > 1 && n % 10 < 5 ? few : many}`
-}
-
-const copiesText = (n: number): string => plural(n, 'копія', 'копії', 'копій')
 
 function explain (err: unknown): string {
   const { code, message } = err as HoldfastError

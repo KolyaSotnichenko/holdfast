@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<!-- Рамка із сайтом успадковує цю політику: сайт бере файли лише з blob (SITE-7). -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval' blob: '__FRAME_HASH__'; script-src-attr 'unsafe-inline'; worker-src 'self'; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline' blob:; img-src 'self' blob: data:; font-src blob: data:; media-src blob: data:; frame-src 'none'; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#f4f6f4" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#101614" media="(prefers-color-scheme: dark)">
+<title>Сайт Holdfast</title>
+<link rel="stylesheet" href="./app.css">
+<link rel="icon" href="./icon.svg" type="image/svg+xml">
+<script type="module" src="./site.js"></script>
+</head>
+<body>
+<main id="site"><p class="splash">Відкриваю сайт…</p></main>
+<noscript>Сайту потрібен JavaScript.</noscript>
+</body>
+</html>

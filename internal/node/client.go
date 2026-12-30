@@ -22,6 +22,7 @@ type Client struct {
 	base
 	user   ed25519.PrivateKey
 	client *replica.Client // належить циклу подій
+	pooled time.Time       // коли востаннє змінено пул якогось простору; у циклі подій
 }
 
 // OpenClient запускає клієнта. Якщо теки немає, створює її разом із ключами. observe
@@ -115,6 +116,7 @@ func (c *Client) Create(m core.Manifest, module []byte, codes []string) (id core
 	}
 	err = c.Do(func(r *replica.Client) error {
 		id, err = r.CreateSpace(m, module, grants)
+		c.pooled = time.Now()
 		return err
 	})
 	return id, err
@@ -126,7 +128,20 @@ func (c *Client) AddHosts(space core.ID, codes []string) error {
 	if err != nil {
 		return err
 	}
-	return c.Do(func(r *replica.Client) error { return r.AddHosts(space, grants) })
+	return c.Do(func(r *replica.Client) error {
+		c.pooled = time.Now()
+		return r.AddHosts(space, grants)
+	})
+}
+
+// Introduced каже, що хости нового пулу вже мали час дізнатися адреси одне одного
+// (NET-5a). Раніше завершувати роботу не варто: запасний хост ніхто б не знайшов.
+func (c *Client) Introduced() (ok bool) {
+	c.Do(func(*replica.Client) error {
+		ok = time.Since(c.pooled) > c.opts.Replica.Heartbeat*5/4
+		return nil
+	})
+	return ok
 }
 
 // DropHost прибирає хост із пулу.

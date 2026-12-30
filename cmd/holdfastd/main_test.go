@@ -42,7 +42,11 @@ var speedup = func() time.Duration {
 
 func TestMain(m *testing.M) {
 	if os.Getenv(asDaemon) != "" {
-		a := app{os.Stdin, os.Stdout, os.Stderr, replica.DefaultConfig.Faster(speedup)}
+		conf := replica.DefaultConfig.Faster(speedup)
+		// Браузер нагадує про себе раз на справжні 60 с. Стиснута підписка закінчувалася б
+		// раніше, і про нову операцію він дізнавався б лише під час наступної звірки.
+		conf.Subscribed = replica.DefaultConfig.Subscribed
+		a := app{os.Stdin, os.Stdout, os.Stderr, conf}
 		os.Exit(a.main(os.Args[1:]))
 	}
 	os.Exit(m.Run())

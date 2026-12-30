@@ -15,13 +15,23 @@ jobs:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Симулятор займає всі ядра. Поруч із ним правила не вкладалися в межу часу T-RULE-2,
+    # тож обидва пакети йдуть на окремих машинах.
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [sim, rules, rest]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go vet ./...
-      - run: go test -race -timeout 25m ./...
+      - if: matrix.part == 'rest'
+        run: go vet ./...
+      - if: matrix.part == 'rest'
+        run: go test -race -timeout 25m $(go list ./... | grep -vE '/internal/(sim|rules)$')
+      - if: matrix.part != 'rest'
+        run: go test -race -timeout 25m ./internal/${{ matrix.part }}
 
   # T-RULE-3: правила й перевірка операцій дають ту саму відповідь на іншому процесорі.
   arm64:
@@ -44,6 +54,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [chromium, firefox]
+        scenario: ["test:e2e", "test:e2e:site"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -58,7 +69,7 @@ jobs:
       - run: npm test
       - run: npm run check
       - run: npm install --no-save --ignore-scripts playwright@1.63.0 && npx playwright install --with-deps ${{ matrix.engine }}
-      - run: npm run test:e2e
+      - run: npm run ${{ matrix.scenario }}
         env:
           BROWSER: ${{ matrix.engine }}
 

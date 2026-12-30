@@ -45,6 +45,14 @@ const usage = `holdfastd: вузол Holdfast
   holdfastd chat open ПРОСТІР            відкрити чат, до якого вже приєдналися
   holdfastd chat list                    показати свої чати
 
+Сайт:
+  holdfastd site key                     показати ключ, яким підписуються ваші сайти
+  holdfastd site create ТЕКА --host КОД ...
+                                         опублікувати теку як новий сайт
+  holdfastd site update САЙТ ТЕКА        опублікувати нову версію
+  holdfastd site add-host САЙТ КОД       додати хост
+  holdfastd site list                    показати свої сайти
+
 Система:
   holdfastd install                      запускати хост під час входу в систему
   holdfastd uninstall                    видалити хост, чат і всі їхні дані
@@ -74,7 +82,7 @@ func (a app) main(args []string) int {
 	defer stop()
 	commands := map[string]func(context.Context, []string) error{
 		"run": a.run, "allow": a.allow, "status": a.status, "leave": a.leave, "block": a.block, "unblock": a.unblock,
-		"stop": a.stop, "chat": a.chat, "install": a.install, "uninstall": a.uninstall, "version": a.version,
+		"stop": a.stop, "chat": a.chat, "site": a.site, "install": a.install, "uninstall": a.uninstall, "version": a.version,
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
 		fmt.Fprint(a.out, usage)
@@ -131,6 +139,7 @@ func defaultDir() string {
 
 func hostDir(dir string) string { return filepath.Join(dir, "host") }
 func chatDir(dir string) string { return filepath.Join(dir, "chat") }
+func siteDir(dir string) string { return filepath.Join(dir, "site") }
 
 // list це прапорець, який можна повторювати.
 type list []string

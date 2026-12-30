@@ -20,6 +20,7 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
 	"github.com/KolyaSotnichenko/holdfast/internal/rules"
+	"github.com/KolyaSotnichenko/holdfast/internal/site"
 	"github.com/KolyaSotnichenko/holdfast/internal/store"
 	"github.com/KolyaSotnichenko/holdfast/internal/sync"
 )
@@ -42,6 +43,7 @@ type app struct {
 	user   core.PublicKey
 	known  map[core.ID]map[core.ID]bool // записи, вміст яких уже віддано SDK
 	ready  map[core.ID]bool             // початкова синхронізація завершилася
+	sites  map[core.ID]shownSite
 }
 
 // export робить із f функцію JavaScript, яка повертає {value} або {error, code}.
@@ -105,7 +107,8 @@ func start(args []js.Value) (any, error) {
 		return nil, errors.New("web: bad key")
 	}
 	author := ed25519.NewKeyFromSeed(user)
-	a := &app{hooks: hooks, user: core.PublicKeyOf(author), known: map[core.ID]map[core.ID]bool{}, ready: map[core.ID]bool{}}
+	a := &app{hooks: hooks, user: core.PublicKeyOf(author), known: map[core.ID]map[core.ID]bool{}, ready: map[core.ID]bool{},
+		sites: map[core.ID]shownSite{}}
 	db := &memory{app: a}
 	for _, r := range list(cfg.Get("records"), toGo) {
 		// Перші 32 байти це простір, далі сама операція.
@@ -125,7 +128,7 @@ func start(args []js.Value) (any, error) {
 	for name, f := range map[string]func([]js.Value) (any, error){
 		"handle": a.handle, "resume": a.resume, "reconnected": a.reconnected, "spaces": a.spaces, "join": a.join, "create": a.create,
 		"addHosts": a.addHosts, "dropHost": a.dropHost, "append": a.append, "setRole": a.setRole, "view": a.view,
-		"invite": a.invite, "readCodes": a.readCodes,
+		"invite": a.invite, "readCodes": a.readCodes, "site": a.site, "siteFile": a.siteFile,
 	} {
 		api[name] = export(func(args []js.Value) (any, error) {
 			a.mu.Lock()
@@ -467,10 +470,7 @@ func (a *app) view(args []js.Value) (any, error) {
 	}
 	m := g.Manifest()
 	st, refused := a.client.Status(id)
-	if !sp.Syncing() && len(g.Pool()) > 0 {
-		a.ready[id] = true
-	}
-	v.Ready = a.ready[id]
+	v.Ready = a.isReady(sp)
 	v.Owner, v.Open, v.Receipts, v.Rules = m.Owner.String(), m.Open, m.W, len(g.Rules()) > 0
 	v.Role, v.CanWrite = string(g.Role(a.user)), g.MayWrite(a.user)
 	v.Unsaved, v.Active, v.Behind = hexes(a.client.Unsaved(id)), hexes(st.Active), hexes(st.Behind)
@@ -514,6 +514,87 @@ func (a *app) view(args []js.Value) (any, error) {
 		v.Records = append(v.Records, r)
 	}
 	return encode(v)
+}
+
+// isReady запам'ятовує, що початкова синхронізація завершилася.
+func (a *app) isReady(sp *sync.Space) bool {
+	if !sp.Syncing() && len(sp.Graph().Pool()) > 0 {
+		a.ready[sp.ID()] = true
+	}
+	return a.ready[sp.ID()]
+}
+
+// shownSite це версія сайту, знайдена, коли в просторі було len операцій.
+type shownSite struct {
+	len     int
+	version *site.Version
+}
+
+// siteView це все, що SDK показує про сайт (розділ 19 SPEC).
+type siteView struct {
+	Ready    bool       `json:"ready"`
+	Received int        `json:"received"` // отримано байтів
+	Version  string     `json:"version"`  // порожня, якщо сайту в просторі немає
+	Files    []siteFile `json:"files"`
+	Hosts    []string   `json:"hosts"`
+	Copies   int        `json:"copies"`
+	Want     int        `json:"want"`
+	Online   bool       `json:"online"`
+}
+
+type siteFile struct {
+	Path string `json:"path"`
+	Type string `json:"type"`
+	Size int    `json:"size"`
+}
+
+func (a *app) site(args []js.Value) (any, error) {
+	id, err := link.ParseKey(args[0].String())
+	if err != nil {
+		return nil, err
+	}
+	sp := a.client.Space(id)
+	if sp == nil {
+		return nil, replica.ErrUnknownSpace
+	}
+	v := siteView{Files: []siteFile{}, Hosts: []string{}, Received: sp.Bytes()}
+	g := sp.Graph()
+	if g == nil {
+		return encode(v)
+	}
+	st, _ := a.client.Status(id)
+	v.Copies, v.Want, v.Online = st.Copies, st.Want, a.client.Reachable(id)
+	for _, grant := range g.Pool() {
+		v.Hosts = append(v.Hosts, grant.Host().String())
+	}
+	// Доки надходять частини, шукати версію після кожної з них дорого й марно.
+	if v.Ready = a.isReady(sp); v.Ready && !sp.Syncing() && a.sites[id].len != g.Len() {
+		a.sites[id] = shownSite{g.Len(), site.Latest(g)}
+	}
+	if s := a.sites[id].version; s != nil {
+		v.Version = s.ID.String()
+		for _, f := range s.Files {
+			v.Files = append(v.Files, siteFile{f.Path, f.Type, f.Size})
+		}
+	}
+	return encode(v)
+}
+
+// siteFile(space, version, path) повертає вміст файлу, null, якщо версія вже інша або
+// файлу немає.
+func (a *app) siteFile(args []js.Value) (any, error) {
+	id, err := link.ParseKey(args[0].String())
+	if err != nil {
+		return nil, err
+	}
+	if s := a.sites[id].version; s != nil && s.ID.String() == args[1].String() {
+		for _, f := range s.Files {
+			if f.Path == args[2].String() {
+				return toJS(site.Read(a.client.Space(id).Graph(), f)), nil
+			}
+		}
+	}
+	return nil, nil
 }
 
 func encode(v any) (any, error) {

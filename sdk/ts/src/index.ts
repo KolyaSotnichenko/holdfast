@@ -2,6 +2,8 @@
 // що приходить від хостів, перевіряє.
 
 import { HoldfastError } from './core.ts'
+import { decode as decodeCbor } from './cbor.ts'
+import { toHex } from './hex.ts'
 import { type Book, isBrowserAddress, Network } from './network.ts'
 import type { FromWorker, OpenResult, ToWorker } from './protocol.ts'
 
@@ -15,6 +17,8 @@ export interface Options {
   core: string
   /** Назва бази IndexedDB. */
   database?: string
+  /** Що робити, коли сховище зайняла інша вкладка: чекати (типово) або лише читати (SITE-9). */
+  busy?: 'wait' | 'read'
   /** Сховище зайняла інша вкладка. start завершиться, коли її закриють. */
   onWaiting?: () => void
   /** Працювати далі не можна: диск не пише або ядро зупинилося. Допоможе перезапуск сторінки. */
@@ -53,6 +57,23 @@ export interface SpaceView {
   entries: Entry[]
 }
 
+export interface SiteFile { path: string, type: string, size: number }
+
+/** Сайт у просторі (розділ 19 SPEC). */
+export interface SiteView {
+  /** Початкова синхронізація завершилася. */
+  ready: boolean
+  /** Скільки байтів уже отримано. */
+  received: number
+  /** Поточна версія. Порожня, якщо сайту в просторі немає. */
+  version: string
+  files: SiteFile[]
+  hosts: string[]
+  copies: number
+  want: number
+  online: boolean
+}
+
 export interface CreateOptions {
   /** Коди згоди хостів. */
   hosts: string[]
@@ -84,6 +105,7 @@ export class Holdfast {
   readonly #options: Options
   readonly #calls = new Map<number, { resolve: (v: any) => void, reject: (e: Error) => void }>()
   readonly #watched = new Map<string, Watched>()
+  readonly #sites = new Map<string, WatchedSite>()
   #next = 1
   #network?: Network
 
@@ -96,7 +118,7 @@ export class Holdfast {
 
   static async start (options: Options): Promise<Holdfast> {
     const h = new Holdfast(options)
-    const { nodeSeed, book } = await h.#call<OpenResult>('open', options.database ?? 'holdfast')
+    const { nodeSeed, book } = await h.#call<OpenResult>('open', options.database ?? 'holdfast', options.busy ?? 'wait')
     h.#network = await Network.start({
       seed: nodeSeed,
       book,
@@ -120,7 +142,7 @@ export class Holdfast {
       wake()
     })
     setInterval(() => {
-      if (document.visibilityState === 'visible') for (const id of h.#watched.keys()) h.#refresh(id)
+      if (document.visibilityState === 'visible') for (const id of [...h.#watched.keys(), ...h.#sites.keys()]) h.#refresh(id)
     }, REFRESH)
     return h
   }
@@ -193,6 +215,24 @@ export class Holdfast {
     return () => { w.listeners.delete(f) }
   }
 
+  /** Викликає f після кожної зміни сайту в просторі. */
+  subscribeSite (space: string, f: (view: SiteView) => void): () => void {
+    let w = this.#sites.get(space)
+    if (w === undefined) {
+      w = new WatchedSite(async () => await this.#call('site', space), () => this.#network!.connected())
+      this.#sites.set(space, w)
+    }
+    w.listeners.add(f)
+    if (w.last !== undefined) f(w.last)
+    this.#refresh(space)
+    return () => { w.listeners.delete(f) }
+  }
+
+  /** Повертає вміст файлу або null, якщо версія вже інша. */
+  async siteFile (space: string, version: string, path: string): Promise<Uint8Array<ArrayBuffer> | null> {
+    return await this.#call('siteFile', space, version, path)
+  }
+
   /** Читає адреси з кодів згоди. Повертає кількість хостів. */
   async #learn (codes: string[]): Promise<number> {
     return this.#addAddrs(await this.#call<string[]>('readCodes', codes)).length
@@ -222,7 +262,8 @@ export class Holdfast {
 
   #refresh (space: string): void {
     // Після зупинки ядра відповіді не буде, про це каже onFailure.
-    this.#watch(space).refresh().catch(() => {})
+    this.#watched.get(space)?.refresh().catch(() => {})
+    this.#sites.get(space)?.refresh().catch(() => {})
   }
 
   #handle (m: FromWorker): void {
@@ -235,7 +276,7 @@ export class Holdfast {
     else if ('waiting' in m) this.#options.onWaiting?.()
     else if ('crashed' in m) this.#fail(m.crashed)
     else if (m.event === 'disk') this.#fail(m.reason)
-    else if (this.#watched.has(m.space)) this.#refresh(m.space)
+    else this.#refresh(m.space)
   }
 
   #fail (reason: string): void {
@@ -257,12 +298,11 @@ export class Holdfast {
   }
 }
 
-/** Останній стан простору. Вміст запису ядро передає один раз, далі лише його id. */
-class Watched {
-  readonly listeners = new Set<(view: SpaceView) => void>()
-  last: SpaceView | undefined
+/** Останній відомий стан чогось у просторі. */
+abstract class Watch<View> {
+  readonly listeners = new Set<(view: View) => void>()
+  last: View | undefined
   readonly #load: () => Promise<string>
-  readonly #known = new Map<string, { author: string, payload: Uint8Array }>()
   readonly #connected: () => string[]
   #seen = ''
   #running: Promise<void> | undefined
@@ -273,7 +313,9 @@ class Watched {
     this.#connected = connected
   }
 
-  async view (): Promise<SpaceView> {
+  protected abstract parse (raw: string, connected: string[]): View
+
+  async view (): Promise<View> {
     await this.refresh()
     return this.last!
   }
@@ -303,6 +345,16 @@ class Watched {
     const seen = `${connected.join()} ${raw}`
     if (seen === this.#seen) return
     this.#seen = seen
+    this.last = this.parse(raw, connected)
+    for (const f of this.listeners) f(this.last)
+  }
+}
+
+/** Вміст запису ядро передає один раз, далі лише його id. */
+class Watched extends Watch<SpaceView> {
+  readonly #known = new Map<string, { author: string, payload: Uint8Array }>()
+
+  protected parse (raw: string, connected: string[]): SpaceView {
     const { unsaved, records, ...rest } = JSON.parse(raw) as RawView
     const queued = new Set(unsaved)
     const entries = records.map((r): Entry => {
@@ -310,8 +362,27 @@ class Watched {
       return { id: r.id, ...this.#known.get(r.id)!, state: !r.effective ? 'refused' : queued.has(r.id) ? 'queued' : 'saved' }
     })
     // Ядро спершу вважає хост живим і лише згодом помічає, що він мовчить.
-    this.last = { ...rest, online: rest.online && rest.hosts.some(h => connected.includes(h.id)), entries }
-    for (const f of this.listeners) f(this.last)
+    return { ...rest, online: rest.online && rest.hosts.some(h => connected.includes(h.id)), entries }
+  }
+}
+
+class WatchedSite extends Watch<SiteView> {
+  protected parse (raw: string, connected: string[]): SiteView {
+    const view = JSON.parse(raw) as SiteView
+    return { ...view, online: view.online && view.hosts.some(h => connected.includes(h)) }
+  }
+}
+
+/** Ідентифікатор простору з посилання. undefined, якщо це не посилання. */
+export function spaceOf (invite: string): string | undefined {
+  const [prefix, code] = invite.split('.')
+  if (prefix !== 'hfspace1' || code === undefined) return undefined
+  try {
+    const pair = decodeCbor(fromBase64(code.replaceAll('-', '+').replaceAll('_', '/')))
+    const id = Array.isArray(pair) ? pair[0] : undefined
+    return id instanceof Uint8Array && id.length === 32 ? toHex(id) : undefined
+  } catch {
+    return undefined
   }
 }
 

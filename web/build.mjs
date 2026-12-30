@@ -12,10 +12,15 @@ rmSync(dist, { recursive: true, force: true })
 mkdirSync(dist)
 
 const common = { bundle: true, minify: true, format: 'esm', target: ['chrome111', 'firefox128', 'safari16.4'], legalComments: 'none', metafile: true, logLevel: 'warning' }
-const page = await build({ ...common, entryPoints: [path.join(src, 'app.ts'), path.join(src, 'app.css')], outdir: dist })
+// Код рамки з чужим сайтом. Політика сторінки пускає в неї лише його, за хешем.
+const frame = (await build({ ...common, format: 'iife', entryPoints: [path.join(src, 'frame.ts')], write: false })).outputFiles[0].text.trim()
+const page = await build({ ...common, splitting: true, chunkNames: 'chunk-[hash]', define: { FRAME_CODE: JSON.stringify(frame) },
+  entryPoints: [path.join(src, 'app.ts'), path.join(src, 'site.ts'), path.join(src, 'app.css')], outdir: dist })
 await build({ ...common, format: 'iife', entryPoints: [path.join(sdk, 'src/worker.ts')], outfile: path.join(dist, 'worker.js') })
 cpSync(path.join(sdk, 'dist/core.wasm.gz'), path.join(dist, 'core.wasm.gz'))
 for (const f of ['index.html', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png']) cpSync(path.join(src, f), path.join(dist, f))
+writeFileSync(path.join(dist, 'site.html'), readFileSync(path.join(src, 'site.html'), 'utf8')
+  .replace('__FRAME_HASH__', `sha256-${createHash('sha256').update(frame).digest('base64')}`))
 
 // Ліцензії бібліотек, які потрапили на сторінку. Невідому або копілефтну не пропускаємо.
 const roots = new Set(Object.keys(page.metafile.inputs).map(f => f.match(/^.*node_modules\/(@[^/]+\/)?[^/]+/)?.[0]).filter(f => f !== undefined))

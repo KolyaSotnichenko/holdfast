@@ -495,9 +495,14 @@ func (c *Client) beat() {
 		sp := c.spaces[id]
 		hosts := sp.known
 		var active []net.NodeID
+		lacking := false // якийсь активний хост мовчить
 		if sp.Graph() != nil {
 			active = c.view.active(sp.Graph())
 			hosts = slices.Clone(active)
+			// Копію зниклого хоста вже міг забрати запасний, а ми ще чекаємо T_down.
+			if lacking = slices.ContainsFunc(active, func(n net.NodeID) bool { return c.view.status(n) != Alive }); lacking {
+				hosts = uniqueExcept(append(hosts, c.view.eligible(sp.Graph())...), c.self)
+			}
 			if !c.reachable(sp) {
 				hosts = uniqueExcept(append(hosts, sp.known...), c.self)
 			}
@@ -516,7 +521,7 @@ func (c *Client) beat() {
 		for _, n := range hosts {
 			invite := slices.Contains(active, n)
 			// Хост без повної копії питаємо частіше, щоб вона з'явилася швидше.
-			if regular || invite && !c.view.complete[hostSpace{n, id}] {
+			if regular || (invite || lacking) && !c.view.complete[hostSpace{n, id}] {
 				sp.Announce(n, invite, false) // REP-3c, SYNC-4
 			}
 		}
