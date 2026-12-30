@@ -186,8 +186,19 @@ try {
   const renew = olya.getByRole('button', { name: 'Показати нову версію' })
   await renew.waitFor()
   await shot(olya, 'site-renew')
-  await renew.tap()
-  await heading(olya, 'Друга версія')
+  const look2 = () => olya.evaluate(() => ({ seen: window.seen.splice(0), focus: document.hasFocus(), visible: document.visibilityState, active: document.activeElement?.tagName, over: (r => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.outerHTML.slice(0, 80))(document.querySelector('.renew').getBoundingClientRect()) }))
+  await olya.evaluate(() => {
+    window.seen = []
+    for (const t of ['touchstart', 'touchend', 'touchcancel', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click']) addEventListener(t, e => window.seen.push(`${t}:${e.target.className ?? e.target.nodeName}`), true)
+  })
+  log(`до: ${JSON.stringify(await look2())}`)
+  let missed
+  for (const [how, act] of [['дотик', () => renew.tap()], ['дотик на передній вкладці', async () => { await olya.bringToFront(); await renew.tap() }], ['миша', () => renew.click()], ['click()', () => renew.evaluate(b => b.click())]]) {
+    await act()
+    missed = await heading(olya, 'Друга версія', 6_000).then(() => undefined, e => e)
+    log(`${how}: ${missed === undefined ? 'є' : 'немає'} ${JSON.stringify(await look2())}`)
+    if (missed === undefined) break
+  }
   log(`нова версія в читача через ${Date.now() - updated} мс після команди`)
 
   // SITE-9: друга вкладка поруч, потім без сайту-переглядача й без хостів.

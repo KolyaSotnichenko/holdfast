@@ -108,7 +108,11 @@ class Viewer {
     const blobs = await Promise.all(files.map(async f => {
       const data = await this.#client.siteFile(this.#space, version, f.path)
       return data === null ? undefined : [f.path, new Blob([data], { type: f.type })] as const
-    }))
+    })).catch(err => {
+      // Інакше кнопка нової версії більше нічого б не робила.
+      if (this.#loading === version) this.#loading = ''
+      throw err
+    })
     if (this.#loading !== version) return
     this.#loading = ''
     if (blobs.includes(undefined)) return // уже є новіша версія, про неї буде подія
