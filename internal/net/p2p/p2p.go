@@ -55,9 +55,10 @@ type Transport struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
-	mu    sync.Mutex
-	out   map[route]*outbox
-	peers map[peer.ID]*remote
+	mu     sync.Mutex
+	out    map[route]*outbox
+	peers  map[peer.ID]*remote
+	listen map[peer.ID][]ma.Multiaddr // що назвали про себе з'єднані вузли
 }
 
 var _ net.Transport = (*Transport)(nil)
@@ -82,7 +83,8 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 		}
 		announce = append(announce, a)
 	}
-	t := &Transport{boot: boot, logf: cfg.Logf, handler: handler, out: map[route]*outbox{}, peers: map[peer.ID]*remote{}}
+	t := &Transport{boot: boot, logf: cfg.Logf, handler: handler, out: map[route]*outbox{}, peers: map[peer.ID]*remote{},
+		listen: map[peer.ID][]ma.Multiaddr{}}
 	if t.logf == nil {
 		t.logf = func(string, ...any) {}
 	}
@@ -374,6 +376,7 @@ func (t *Transport) openStream(r route) network.Stream {
 	if !t.connect(r.to) {
 		return nil
 	}
+	t.keepListen(r.to)
 	ctx, cancel := context.WithTimeout(t.ctx, dialTimeout)
 	defer cancel()
 	s, err := t.host.NewStream(network.WithNoDial(ctx, "already connected"), r.to, protocol.ID(r.p))

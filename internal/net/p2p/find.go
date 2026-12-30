@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"io"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -225,8 +226,20 @@ func (t *Transport) askDHT(id peer.ID) []ma.Multiaddr {
 	return info.Addrs
 }
 
-// watchIdentified записує до книги адреси, які назвав про себе вузол, до якого ми
-// вже щось надсилали.
+// keepListen записує до книги адреси, які назвав про себе вузол, якщо ми йому щось
+// надсилаємо. Незнайомцям місця в книзі не даємо.
+func (t *Transport) keepListen(id peer.ID) {
+	t.mu.Lock()
+	addrs := t.listen[id]
+	known := t.peers[id] != nil || slices.ContainsFunc(net.Protocols, func(p net.Protocol) bool { return t.out[route{id, p}] != nil })
+	t.mu.Unlock()
+	if known && len(addrs) > 0 {
+		t.book.add(id, addrs...)
+		t.saveBook()
+	}
+}
+
+// watchIdentified запам'ятовує, за якими адресами слухають з'єднані вузли.
 func (t *Transport) watchIdentified(sub event.Subscription) {
 	defer sub.Close()
 	for {
@@ -238,13 +251,16 @@ func (t *Transport) watchIdentified(sub event.Subscription) {
 				return
 			}
 			ev := e.(event.EvtPeerIdentificationCompleted)
+			addrs := ev.ListenAddrs[:min(len(ev.ListenAddrs), bookAddrs)]
 			t.mu.Lock()
-			known := t.peers[ev.Peer] != nil
-			t.mu.Unlock()
-			if known && len(ev.ListenAddrs) > 0 {
-				t.book.add(ev.Peer, ev.ListenAddrs...)
-				t.saveBook()
+			maps.DeleteFunc(t.listen, func(id peer.ID, _ []ma.Multiaddr) bool {
+				return t.host.Network().Connectedness(id) != network.Connected
+			})
+			if len(addrs) > 0 {
+				t.listen[ev.Peer] = addrs
 			}
+			t.mu.Unlock()
+			t.keepListen(ev.Peer)
 		}
 	}
 }
