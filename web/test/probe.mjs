@@ -44,7 +44,7 @@ async function viaGecko (url) {
   const g = spawn(process.env.GECKO, ['--port', '4455'], { stdio: 'ignore' })
   await new Promise(r => setTimeout(r, 2000))
   const call = async (m, path, body) => {
-    const r = await (await fetch(`http://127.0.0.1:4455${path}`, { method: m, body: body && JSON.stringify(body) })).json()
+    const r = await (await fetch(`http://127.0.0.1:4455${path}`, { method: m, headers: { 'content-type': 'application/json' }, body: body && JSON.stringify(body) })).json()
     if (r.value?.error) throw new Error(JSON.stringify(r.value).slice(0, 300))
     return r.value
   }

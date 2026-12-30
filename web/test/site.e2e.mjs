@@ -95,8 +95,8 @@ try {
     const page = await context.newPage()
     page.name = name
     page.errors = []
-    page.on('pageerror', e => page.errors.push(e.message))
-    page.on('console', m => { if (m.type() === 'error') page.errors.push(m.text()) })
+    page.on('pageerror', e => page.errors.push(e.message || `empty: ${e.name} ${e.stack}`))
+    page.on('console', m => { if (m.type() === 'error') page.errors.push(m.text() || `empty: ${JSON.stringify(m.location())}`) })
     pages.push(page)
     return page
   }
@@ -153,7 +153,9 @@ try {
   await olya.goBack()
   await heading(olya, 'Перша версія')
   const popup = olya.waitForEvent('popup')
-  await site(olya).getByRole('link', { name: 'назовні' }).tap()
+  // Лише миша: у Playwright для Firefox після дотику, що відкрив вкладку з рамки, сторінка
+  // більше не отримує подій миші. Так само поводиться порожня сторінка без нашого коду.
+  await site(olya).getByRole('link', { name: 'назовні' }).click()
   await (await popup).close()
   await until('the outside link opens', 5_000, () => leaks.includes('/clicked'))
   leaks.length = 0
@@ -186,19 +188,8 @@ try {
   const renew = olya.getByRole('button', { name: 'Показати нову версію' })
   await renew.waitFor()
   await shot(olya, 'site-renew')
-  const look2 = () => olya.evaluate(() => ({ seen: window.seen.splice(0), focus: document.hasFocus(), visible: document.visibilityState, active: document.activeElement?.tagName, over: (r => document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.outerHTML.slice(0, 80))(document.querySelector('.renew').getBoundingClientRect()) }))
-  await olya.evaluate(() => {
-    window.seen = []
-    for (const t of ['touchstart', 'touchend', 'touchcancel', 'pointerdown', 'pointerup', 'mousedown', 'mouseup', 'click']) addEventListener(t, e => window.seen.push(`${t}:${e.target.className ?? e.target.nodeName}`), true)
-  })
-  log(`до: ${JSON.stringify(await look2())}`)
-  let missed
-  for (const [how, act] of [['дотик', () => renew.tap()], ['дотик на передній вкладці', async () => { await olya.bringToFront(); await renew.tap() }], ['миша', () => renew.click()], ['click()', () => renew.evaluate(b => b.click())]]) {
-    await act()
-    missed = await heading(olya, 'Друга версія', 6_000).then(() => undefined, e => e)
-    log(`${how}: ${missed === undefined ? 'є' : 'немає'} ${JSON.stringify(await look2())}`)
-    if (missed === undefined) break
-  }
+  await renew.tap()
+  await heading(olya, 'Друга версія')
   log(`нова версія в читача через ${Date.now() - updated} мс після команди`)
 
   // SITE-9: друга вкладка поруч, потім без сайту-переглядача й без хостів.
