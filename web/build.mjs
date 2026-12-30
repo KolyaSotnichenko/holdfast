@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
+import { shortPage } from './short.ts'
 
 const src = path.join(import.meta.dirname, 'src')
 const dist = path.join(import.meta.dirname, 'dist')
@@ -53,3 +54,8 @@ writeFileSync(path.join(dist, 'sw.js'), readFileSync(path.join(src, 'sw.js'), 'u
 const total = files.reduce((n, f) => n + readFileSync(path.join(dist, f)).length, 0)
 console.log(`Бібліотек на сторінці: ${roots.size}`)
 console.log(`web/dist: ${files.length} файлів, ${(total / 1e6).toFixed(2)} МБ, ${version}`)
+// GitHub Pages відкриває first.html і за адресою без розширення.
+if (process.env.FIRST_SITE_LINK) {
+  writeFileSync(path.join(dist, 'first.html'), shortPage(process.env.FIRST_SITE_LINK))
+  console.log('Коротка адреса: ./first')
+}
