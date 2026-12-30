@@ -14,12 +14,22 @@ mkdirSync(dist)
 const common = { bundle: true, minify: true, format: 'esm', target: ['chrome111', 'firefox128', 'safari16.4'], legalComments: 'none', metafile: true, logLevel: 'warning' }
 // Код рамки з чужим сайтом. Політика сторінки пускає в неї лише його, за хешем.
 const frame = (await build({ ...common, format: 'iife', entryPoints: [path.join(src, 'frame.ts')], write: false })).outputFiles[0].text.trim()
-const page = await build({ ...common, splitting: true, chunkNames: 'chunk-[hash]', define: { FRAME_CODE: JSON.stringify(frame) },
+// У назвах є хеш вмісту: кеш старої збірки не підсуне сторінці чуже ядро (SITE-9a).
+const named = (name, data) => name.replace('.', `-${createHash('sha256').update(data).digest('hex').slice(0, 8)}.`)
+const worker = (await build({ ...common, format: 'iife', entryPoints: [path.join(sdk, 'src/worker.ts')], write: false })).outputFiles[0].contents
+const core = readFileSync(path.join(sdk, 'dist/core.wasm.gz'))
+const workerName = named('worker.js', worker)
+const coreName = named('core.wasm.gz', core)
+writeFileSync(path.join(dist, workerName), worker)
+writeFileSync(path.join(dist, coreName), core)
+const page = await build({ ...common, splitting: true, chunkNames: 'chunk-[hash]', entryNames: '[name]-[hash]',
+  define: { FRAME_CODE: JSON.stringify(frame), WORKER: JSON.stringify(`./${workerName}`), CORE: JSON.stringify(`./${coreName}`) },
   entryPoints: [path.join(src, 'app.ts'), path.join(src, 'site.ts'), path.join(src, 'app.css')], outdir: dist })
-await build({ ...common, format: 'iife', entryPoints: [path.join(sdk, 'src/worker.ts')], outfile: path.join(dist, 'worker.js') })
-cpSync(path.join(sdk, 'dist/core.wasm.gz'), path.join(dist, 'core.wasm.gz'))
-for (const f of ['index.html', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png']) cpSync(path.join(src, f), path.join(dist, f))
-writeFileSync(path.join(dist, 'site.html'), readFileSync(path.join(src, 'site.html'), 'utf8')
+const built = name => readdirSync(dist).find(f => f.startsWith(`${name.split('.')[0]}-`) && f.endsWith(name.slice(name.indexOf('.'))))
+const html = name => readFileSync(path.join(src, name), 'utf8').replace(/(?<=")\.\/((?:app|site)\.(?:js|css))(?=")/g, (_, f) => `./${built(f)}`)
+writeFileSync(path.join(dist, 'index.html'), html('index.html'))
+for (const f of ['manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png']) cpSync(path.join(src, f), path.join(dist, f))
+writeFileSync(path.join(dist, 'site.html'), html('site.html')
   .replace('__FRAME_HASH__', `sha256-${createHash('sha256').update(frame).digest('base64')}`))
 
 // Ліцензії бібліотек, які потрапили на сторінку. Невідому або копілефтну не пропускаємо.

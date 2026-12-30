@@ -215,17 +215,18 @@ export class Holdfast {
     return () => { w.listeners.delete(f) }
   }
 
-  /** Викликає f після кожної зміни сайту в просторі. */
-  subscribeSite (space: string, f: (view: SiteView) => void): () => void {
+  /** Викликає f після кожної зміни сайту в просторі, а onError, коли ядро не змогло відповісти. */
+  subscribeSite (space: string, f: (view: SiteView) => void, onError: (err: Error) => void = () => {}): () => void {
     let w = this.#sites.get(space)
     if (w === undefined) {
       w = new WatchedSite(async () => await this.#call('site', space), () => this.#network!.connected())
       this.#sites.set(space, w)
     }
     w.listeners.add(f)
+    w.failures.add(onError)
     if (w.last !== undefined) f(w.last)
     this.#refresh(space)
-    return () => { w.listeners.delete(f) }
+    return () => { w.listeners.delete(f); w.failures.delete(onError) }
   }
 
   /** Повертає вміст файлу або null, якщо версія вже інша. */
@@ -261,9 +262,12 @@ export class Holdfast {
   }
 
   #refresh (space: string): void {
-    // Після зупинки ядра відповіді не буде, про це каже onFailure.
-    this.#watched.get(space)?.refresh().catch(() => {})
-    this.#sites.get(space)?.refresh().catch(() => {})
+    for (const w of [this.#watched.get(space), this.#sites.get(space)]) {
+      w?.refresh().catch((err: HoldfastError) => {
+        // Після зупинки ядра відповіді не буде, про це каже onFailure.
+        if (err.code !== 'stopped') for (const f of w.failures) f(err)
+      })
+    }
   }
 
   #handle (m: FromWorker): void {
@@ -301,6 +305,7 @@ export class Holdfast {
 /** Останній відомий стан чогось у просторі. */
 abstract class Watch<View> {
   readonly listeners = new Set<(view: View) => void>()
+  readonly failures = new Set<(err: Error) => void>()
   last: View | undefined
   readonly #load: () => Promise<string>
   readonly #connected: () => string[]

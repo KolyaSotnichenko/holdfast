@@ -7,12 +7,18 @@ import { readFrame, type ToFrame } from './site-protocol.ts'
 import { copiesText } from './words.ts'
 
 declare const FRAME_CODE: string
+declare const WORKER: string
+declare const CORE: string
 
 const root = document.querySelector('#site') as HTMLElement
 /** Стільки чекаємо, перш ніж казати про нестачу копій або мовчання хостів. */
 const PATIENCE = 20_000
 
 const splash = (text: string, ...more: Node[]): void => { root.replaceChildren(h('div', { className: 'splash' }, h('p', {}, text), ...more)) }
+/** Чекати мовчки не можна: людина має знати, що сталося, і мати що натиснути (SITE-9b). */
+const trouble = (text: string, ...more: Node[]): void => {
+  splash(text, ...more, h('button', { className: 'button main', type: 'button', onclick: () => { location.reload() } }, 'Спробувати ще раз'))
+}
 
 function explain (err: unknown): string {
   const { code, message } = err as HoldfastError
@@ -71,7 +77,9 @@ class Viewer {
       else if ('title' in m) document.title = m.title === '' ? 'Сайт Holdfast' : `${m.title} · Holdfast`
       else for (const old of [...this.#stage.children]) if (old !== this.#frame) old.remove()
     })
-    client.subscribeSite(space, view => { this.#draw(view) })
+    client.subscribeSite(space, view => { this.#draw(view) }, err => {
+      if (this.#version === '') trouble(explain(err))
+    })
     setInterval(() => { if (this.#latest !== undefined) this.#draw(this.#latest) }, 5_000)
   }
 
@@ -88,7 +96,7 @@ class Viewer {
       if (v.version !== '') void this.#load()
       else if (v.ready) splash('За цим посиланням сайту немає.')
       else if (v.received > 0) splash(`Завантажую сайт… ${(v.received / 1e6).toFixed(1)} МБ`)
-      else if (late) splash('Жоден комп\'ютер із копією сайту не відповідає. Щойно хтось із них з\'явиться, сайт відкриється сам.')
+      else if (late) trouble('Жоден комп\'ютер із копією сайту не відповідає. Щойно хтось із них з\'явиться, сайт відкриється сам.')
       else splash('Шукаю сайт у мережі…')
       return
     }
@@ -157,14 +165,13 @@ async function main (): Promise<void> {
     return
   }
   const client = await Holdfast.start({
-    worker: new Worker('./worker.js'),
-    core: './core.wasm.gz',
+    worker: new Worker(WORKER),
+    core: CORE,
     // Кожен сайт має власне сховище, окреме й від чату.
     database: `holdfast-site-${space}`,
     busy: 'read',
     onFailure: reason => {
-      splash('Сайт зупинився. Можливо, на пристрої закінчилося місце.', h('p', { className: 'hint' }, reason),
-        h('button', { className: 'button main', type: 'button', onclick: () => { location.reload() } }, 'Перезавантажити'))
+      trouble('Сайт зупинився. Можливо, на пристрої закінчилося місце.', h('p', { className: 'hint' }, reason))
     }
   })
   await client.join(invite)
@@ -176,4 +183,5 @@ async function main (): Promise<void> {
   })
 }
 
-main().catch((err: unknown) => { splash(explain(err)) })
+const slow = setTimeout(() => { trouble('Сайт відкривається довше, ніж звичайно. Можливо, слабкий зв\'язок.') }, PATIENCE)
+main().catch((err: unknown) => { trouble(explain(err)) }).finally(() => { clearTimeout(slow) })
