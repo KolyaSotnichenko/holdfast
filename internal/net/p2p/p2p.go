@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,6 +26,7 @@ import (
 	libp2pquic "github.com/libp2p/go-libp2p/p2p/transport/quic"
 	"github.com/libp2p/go-libp2p/p2p/transport/quicreuse"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
+	libp2pwebrtc "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
 	ma "github.com/multiformats/go-multiaddr"
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
@@ -85,6 +87,11 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 			return nil, fmt.Errorf("p2p: bad announce address %q: %w", s, err)
 		}
 		announce = append(announce, a)
+		// Браузер приходить на той самий порт UDP. Відбиток сертифіката libp2p допише.
+		if port, last := ma.SplitLast(a); last != nil && last.Protocol().Code == ma.P_QUIC_V1 &&
+			slices.ContainsFunc(cfg.Listen, func(l string) bool { return strings.HasSuffix(l, "/webrtc-direct") }) {
+			announce = append(announce, port.Encapsulate(ma.StringCast("/webrtc-direct")))
+		}
 	}
 	t := &Transport{boot: boot, logf: cfg.Logf, handler: handler, out: map[route]*outbox{}, peers: map[peer.ID]*remote{},
 		listen: map[peer.ID][]ma.Multiaddr{}, finding: make(chan struct{}, maxFinding)}
@@ -106,6 +113,7 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 		libp2p.QUICReuse(quicreuse.NewConnManager),
 		libp2p.Transport(libp2pquic.NewTransport),
 		libp2p.Transport(tcp.NewTCPTransport),
+		libp2p.Transport(libp2pwebrtc.New), // для браузерів (LC-5)
 		libp2p.DisableRelay(),
 		libp2p.DisableMetrics(),
 		libp2p.UserAgent("holdfast"),

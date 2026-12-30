@@ -455,6 +455,12 @@ func (c *Client) heartbeat() {
 			sp.announced = now
 			sp.rounds.next(sp.Len())
 		}
+		for _, n := range active {
+			// Те, чого бракувало нам, уже могло надійти.
+			if heads, ok := sp.Heard(n); ok {
+				c.view.recheck(n, sp.Space, heads, sp.rounds)
+			}
+		}
 		for _, n := range hosts {
 			invite := slices.Contains(active, n)
 			// Хост без повної копії питаємо частіше, щоб вона з'явилася швидше.

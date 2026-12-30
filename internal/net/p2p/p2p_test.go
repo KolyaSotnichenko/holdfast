@@ -37,7 +37,7 @@ func key(name string) ed25519.PrivateKey {
 	return ed25519.NewKeyFromSeed([]byte(fmt.Sprintf("%-32s", name)))
 }
 
-var loopback = []string{"/ip4/127.0.0.1/udp/0/quic-v1", "/ip4/127.0.0.1/tcp/0"}
+var loopback = []string{"/ip4/127.0.0.1/udp/0/quic-v1", "/ip4/127.0.0.1/udp/0/webrtc-direct", "/ip4/127.0.0.1/tcp/0"}
 
 func start(t *testing.T, name string, change func(*Config)) *testNode {
 	t.Helper()
@@ -100,7 +100,7 @@ func send(from, to *testNode, m net.Message) func() bool {
 }
 
 func TestBothDirectionsOverOneConnection(t *testing.T) {
-	for _, network := range []string{"quic-v1", "tcp"} {
+	for _, network := range []string{"quic-v1", "webrtc-direct", "tcp"} {
 		t.Run(network, func(t *testing.T) {
 			host := start(t, "host", nil)
 			client := start(t, "client", asClient)
@@ -242,5 +242,27 @@ func TestDHTFindsHosts(t *testing.T) {
 	until(t, "message by NodeID only", send(client, host, &net.Ping{}))
 	if key := spaceKey(space); bytes.Contains(key.Bytes(), space[:]) {
 		t.Error("DHT key reveals the SpaceID")
+	}
+}
+
+// LC-5: адреса WebRTC не міняється після перезапуску, інакше старі посилання не
+// працювали б. Зовнішню адресу для браузерів вузол виводить із адреси QUIC.
+func TestBrowserAddressIsStable(t *testing.T) {
+	addrs := func() (out []string) {
+		n := start(t, "host", func(c *Config) {
+			c.Listen = []string{"/ip4/127.0.0.1/udp/0/quic-v1", "/ip4/127.0.0.1/udp/0/webrtc-direct"}
+			c.Announce = []string{"/ip4/203.0.113.5/udp/4717/quic-v1"}
+		})
+		defer n.Close()
+		for _, a := range n.Addrs() {
+			if strings.HasPrefix(a, "/ip4/203.0.113.5/udp/4717/webrtc-direct/certhash/") {
+				out = append(out, a)
+			}
+		}
+		return out
+	}
+	first, second := addrs(), addrs()
+	if len(first) != 1 || len(second) != 1 || first[0] != second[0] {
+		t.Errorf("before %v, after %v", first, second)
 	}
 }

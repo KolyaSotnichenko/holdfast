@@ -19,6 +19,7 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
+	"github.com/KolyaSotnichenko/holdfast/internal/rules"
 	"github.com/KolyaSotnichenko/holdfast/internal/sync"
 )
 
@@ -106,6 +107,7 @@ type World struct {
 	cut    map[[2]net.NodeID]bool // перерізані напрямки
 	trace  hash.Hash
 	log    *strings.Builder
+	rules  *rules.Engine // один на всіх: вузли працюють по черзі
 }
 
 // NewWorld створює порожній світ.
@@ -122,6 +124,7 @@ func NewWorld(seed uint64) *World {
 		byID:    map[net.NodeID]*Node{},
 		cut:     map[[2]net.NodeID]bool{},
 		trace:   sha256.New(),
+		rules:   rules.New(),
 	}
 	w.Check = newChecker(w)
 	return w
@@ -267,7 +270,7 @@ func (w *World) Start(n *Node) {
 	w.note("start %s", n.Name)
 	e := env{w, n, n.life}
 	seed := sha256.Sum256(fmt.Appendf(nil, "sim/%d/rand/%s/%d", w.Seed, n.Name, n.life))
-	full := sync.Env{Net: e, Clock: e, Store: diskView{n.Disk, e}, Rand: rand.NewChaCha8(seed)}
+	full := sync.Env{Net: e, Clock: e, Store: diskView{n.Disk, e}, Rand: rand.NewChaCha8(seed), Rules: w.rules}
 	obs := func(ev replica.Event) { w.Check.observe(n, ev) }
 	var err error
 	switch {

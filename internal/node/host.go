@@ -11,10 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
+	"github.com/KolyaSotnichenko/holdfast/internal/link"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
 	"github.com/KolyaSotnichenko/holdfast/internal/store"
 )
@@ -176,18 +176,7 @@ func (h *Host) Allow(terms core.GrantTerms) (string, error) {
 	if err := h.call(func() error { h.consents.Give(g); return nil }); err != nil {
 		return "", err
 	}
-	return EncodeGrant(g, publicFirst(h.Addrs())), nil
-}
-
-// publicFirst прибирає локальні адреси, якщо є інші.
-func publicFirst(addrs []string) []string {
-	public := slices.DeleteFunc(slices.Clone(addrs), func(a string) bool {
-		return strings.HasPrefix(a, "/ip4/127.") || strings.HasPrefix(a, "/ip6/::1/")
-	})
-	if len(public) == 0 {
-		return addrs
-	}
-	return public
+	return link.EncodeGrant(g, h.Addrs()), nil
 }
 
 // Leave скасовує згоду (HOST-4).

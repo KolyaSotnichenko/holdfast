@@ -13,6 +13,7 @@ type space struct {
 	t       testing.TB
 	owner   ed25519.PrivateKey
 	genesis *Op
+	engine  RulesEngine
 }
 
 func newSpace(t testing.TB, change func(*Manifest)) *space {
@@ -21,12 +22,12 @@ func newSpace(t testing.TB, change func(*Manifest)) *space {
 	if change != nil {
 		change(&m)
 	}
-	return &space{t, owner, genesisOp(t, owner, m)}
+	return &space{t: t, owner: owner, genesis: genesisOp(t, owner, m)}
 }
 
 func (s *space) graph() *Graph {
 	s.t.Helper()
-	g, err := NewGraph(s.genesis, Limits{})
+	g, err := NewGraph(s.genesis, Limits{}, s.engine)
 	if err != nil {
 		s.t.Fatal(err)
 	}
@@ -162,7 +163,7 @@ func TestPendingBufferIsBounded(t *testing.T) {
 		"by bytes": {PendingOps: 100, PendingBytes: 2 * size},
 	} {
 		t.Run(name, func(t *testing.T) {
-			g, err := NewGraph(s.genesis, limits)
+			g, err := NewGraph(s.genesis, limits, nil)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -49,7 +49,7 @@ func sampleOps(t testing.TB) []*Op {
 		child(KindACL, ACLChange{Key: PublicKeyOf(testKey(2)), Role: RoleWriter}.Encode(), g.ID()),
 		child(KindACL, ACLChange{Key: PublicKeyOf(testKey(2)), Revoke: true}.Encode(), g.ID()),
 		child(KindHosts, EncodeHosts([]*Grant{testGrant(t, 5, GrantTerms{Space: g.ID()}), testGrant(t, 6, GrantTerms{Owner: PublicKeyOf(owner)})}), g.ID()),
-		child(KindRules, []byte("x"), g.ID()),
+		child(KindRules, EncodeRules([]byte("module")), g.ID()),
 	}
 }
 
@@ -235,6 +235,7 @@ func TestOP6Limits(t *testing.T) {
 		{"unsorted parents", Body{space, []ID{{2}, {1}}, KindData, nil}, ErrBadParents},
 		{"repeated parent", Body{space, []ID{{1}, {1}}, KindData, nil}, ErrBadParents},
 		{"unknown kind", Body{space, parents(1), "other", nil}, ErrBadKind},
+		{"broken rules payload", Body{space, parents(1), KindRules, []byte("x")}, ErrBadRules},
 		{"broken acl payload", Body{space, parents(1), KindACL, []byte("x")}, ErrBadACL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

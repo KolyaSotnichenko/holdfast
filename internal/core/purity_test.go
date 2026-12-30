@@ -15,7 +15,7 @@ import (
 // імпорти обмежено цим списком.
 func TestCoreImportsArePure(t *testing.T) {
 	allowed := []string{
-		"container/heap", "crypto/ed25519", "crypto/sha256", "encoding/hex", "errors", "fmt", "maps", "slices",
+		"container/heap", "crypto/ed25519", "crypto/sha256", "encoding/binary", "encoding/hex", "errors", "fmt", "maps", "slices",
 		"github.com/KolyaSotnichenko/holdfast/internal/cbor",
 	}
 	// cbor це теж частина ядра, тому діє те саме обмеження.

@@ -303,7 +303,7 @@ func (h *Host) found(m *net.Ops) net.Code {
 	if err != nil {
 		return net.CodeInvalid
 	}
-	g, err := core.NewGraph(genesis, core.Limits{})
+	g, err := core.NewGraph(genesis, core.Limits{}, h.env.Rules)
 	if err != nil {
 		return net.CodeInvalid
 	}

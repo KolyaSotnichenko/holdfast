@@ -142,14 +142,14 @@ func (l *list) Set(s string) error { *l = append(*l, s); return nil }
 type netFlags struct{ listen, announce, bootstrap list }
 
 func (n *netFlags) register(fs *flag.FlagSet) {
-	fs.Var(&n.listen, "listen", "адреса, на якій слухати (можна повторювати), типово порт 4717 для QUIC і TCP")
+	fs.Var(&n.listen, "listen", "адреса, на якій слухати (можна повторювати), типово порт 4717 для QUIC, WebRTC (браузери) і TCP")
 	fs.Var(&n.announce, "announce", "зовнішня адреса, якщо хост за NAT, наприклад /ip4/203.0.113.5/udp/4717/quic-v1")
 	fs.Var(&n.bootstrap, "bootstrap", "адреса опорного вузла DHT із /p2p/ (можна повторювати)")
 }
 
 var defaultListen = list{
-	"/ip4/0.0.0.0/udp/4717/quic-v1", "/ip4/0.0.0.0/tcp/4717",
-	"/ip6/::/udp/4717/quic-v1", "/ip6/::/tcp/4717",
+	"/ip4/0.0.0.0/udp/4717/quic-v1", "/ip4/0.0.0.0/udp/4717/webrtc-direct", "/ip4/0.0.0.0/tcp/4717",
+	"/ip6/::/udp/4717/quic-v1", "/ip6/::/udp/4717/webrtc-direct", "/ip6/::/tcp/4717",
 }
 
 func (a app) run(ctx context.Context, args []string) error {

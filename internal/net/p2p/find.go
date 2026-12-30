@@ -259,7 +259,7 @@ func (t *Transport) watchIdentified(sub event.Subscription) {
 				return
 			}
 			ev := e.(event.EvtPeerIdentificationCompleted)
-			addrs := ev.ListenAddrs[:min(len(ev.ListenAddrs), bookAddrs)]
+			addrs := pick(ev.ListenAddrs)
 			t.mu.Lock()
 			maps.DeleteFunc(t.listen, func(id peer.ID, _ []ma.Multiaddr) bool {
 				return t.host.Network().Connectedness(id) != network.Connected

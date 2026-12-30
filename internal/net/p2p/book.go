@@ -13,6 +13,7 @@ import (
 	"github.com/libp2p/go-libp2p/core/peer"
 	ma "github.com/multiformats/go-multiaddr"
 
+	"github.com/KolyaSotnichenko/holdfast/internal/link"
 	"github.com/KolyaSotnichenko/holdfast/internal/store"
 )
 
@@ -67,17 +68,22 @@ func (b *book) add(id peer.ID, addrs ...ma.Multiaddr) {
 	if len(addrs) == 0 || old == nil && len(b.addrs) >= bookPeers {
 		return
 	}
-	addrs = addrs[:min(len(addrs), bookAddrs)]
-	if len(old) >= len(addrs) && !slices.ContainsFunc(addrs, func(a ma.Multiaddr) bool { return !ma.Contains(old, a) }) {
-		return // усе вже відоме, порядок не міняємо, щоб не писати файл щоразу
-	}
 	merged := slices.Clone(addrs)
 	for _, a := range old {
-		if len(merged) < bookAddrs && !ma.Contains(merged, a) {
+		if !ma.Contains(merged, a) {
 			merged = append(merged, a)
 		}
 	}
+	merged = pick(merged)
+	if len(merged) == len(old) && !slices.ContainsFunc(merged, func(a ma.Multiaddr) bool { return !ma.Contains(old, a) }) {
+		return // усе вже відоме, порядок не міняємо, щоб не писати файл щоразу
+	}
 	b.addrs[id], b.dirty = merged, true
+}
+
+// pick обмежує кількість адрес, лишаючи по одній кожного виду (NET-5).
+func pick(addrs []ma.Multiaddr) []ma.Multiaddr {
+	return link.Pick(addrs, ma.Multiaddr.String, bookAddrs)
 }
 
 // save пише файл, якщо щось змінилося.

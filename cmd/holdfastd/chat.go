@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/KolyaSotnichenko/holdfast/internal/chat"
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
+	"github.com/KolyaSotnichenko/holdfast/internal/link"
 	"github.com/KolyaSotnichenko/holdfast/internal/node"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
 )
@@ -63,6 +65,7 @@ func (a app) chat(ctx context.Context, args []string) error {
 	name := fs.String("name", "", "ім'я, яке побачать інші")
 	history := fs.Int("history", 50, "скільки старих повідомлень показати, -1 усі")
 	var bootstrap, hosts list
+	var rulesFile string
 	fs.Var(&bootstrap, "bootstrap", "адреса опорного вузла DHT із /p2p/ (можна повторювати)")
 	m := core.Manifest{}
 	nargs := 1
@@ -71,6 +74,7 @@ func (a app) chat(ctx context.Context, args []string) error {
 		fs.Var(&hosts, "host", "код згоди від хоста (повторіть для кожного)")
 		fs.Uint64Var(&m.R, "copies", 3, "скільки копій тримати")
 		fs.Uint64Var(&m.W, "receipts", 2, "скільки хостів мають підтвердити запис, щоб показати «збережено»")
+		fs.StringVar(&rulesFile, "rules", "", "файл .wasm із правилами: які повідомлення хости приймають")
 		fs.BoolVar(&m.Open, "open", false, "дозволити писати всім, хто має посилання")
 	}
 	if err := parse(fs, args, nargs); err != nil {
@@ -78,6 +82,14 @@ func (a app) chat(ctx context.Context, args []string) error {
 	}
 	if m.R > core.MaxPool || m.W > m.R || sub == "create" && m.W < 1 {
 		return fmt.Errorf("need 1 <= receipts <= copies <= %d", core.MaxPool)
+	}
+
+	var module []byte
+	if rulesFile != "" {
+		var err error
+		if module, err = os.ReadFile(rulesFile); err != nil {
+			return err
+		}
 	}
 
 	s := &session{app: a, name: *name, history: *history, changed: make(chan struct{}, 1), shown: map[core.ID]bool{},
@@ -91,14 +103,14 @@ func (a app) chat(ctx context.Context, args []string) error {
 	s.client = client
 	switch sub {
 	case "create":
-		s.space, err = client.Create(m, hosts)
+		s.space, err = client.Create(m, module, hosts)
 		if err == nil && uint64(len(hosts)) < m.R {
 			s.info("Хостів %d, а копій потрібно %d: чат працюватиме, але без запасу.", len(hosts), m.R)
 		}
 	case "join":
 		s.space, err = client.Join(fs.Arg(0))
 	case "open":
-		s.space, err = node.ParseKey(fs.Arg(0))
+		s.space, err = link.ParseKey(fs.Arg(0))
 		if err == nil {
 			err = client.Do(func(r *replica.Client) error {
 				if r.Space(s.space) == nil {
@@ -159,8 +171,9 @@ type session struct {
 	mine     map[core.ID]*own // ще не збережені
 	unsaved  int              // операцій у черзі без W квитанцій, зокрема створення чату
 	degraded bool
-	lacking  time.Time // відколи повних копій менше за R; нуль, якщо вистачає
-	copying  bool      // про брак копій уже сказано
+	behind   map[core.PublicKey]bool // про ці хости вже попередили (LC-3)
+	lacking  time.Time               // відколи повних копій менше за R; нуль, якщо вистачає
+	copying  bool                    // про брак копій уже сказано
 }
 
 func (s *session) info(format string, args ...any) { fmt.Fprintf(s.out, "· "+format+"\n", args...) }
@@ -316,7 +329,25 @@ func (s *session) refresh() error {
 		}
 	}
 	s.reportCopies(status)
+	s.reportBehind(status)
 	return nil
+}
+
+// reportBehind попереджає про хости, які не показують усього, що відомо чату (LC-3).
+func (s *session) reportBehind(st replica.SpaceStatus) {
+	now := map[core.PublicKey]bool{}
+	for _, h := range st.Behind {
+		now[h] = true
+		if !s.behind[h] {
+			s.info("Увага: хост %s понад хвилину показує не всі записи. Він щось приховує або відстав. Якщо це не мине, власник може прибрати його: /drop-host %s", h.String()[:8], h)
+		}
+	}
+	for h := range s.behind {
+		if !now[h] && slices.Contains(st.Active, h) {
+			s.info("Хост %s знову показує все.", h.String()[:8])
+		}
+	}
+	s.behind = now
 }
 
 // reportCopies каже, коли копій менше, ніж потрібно, і коли їх знову вистачає
@@ -392,7 +423,7 @@ func (s *session) handle(input string) (quit bool) {
 		}
 	case cmd == "/allow", cmd == "/revoke":
 		var key [32]byte
-		if key, err = node.ParseKey(arg); err != nil {
+		if key, err = link.ParseKey(arg); err != nil {
 			break
 		}
 		change := core.ACLChange{Key: key, Role: core.RoleWriter}
@@ -408,7 +439,7 @@ func (s *session) handle(input string) (quit bool) {
 		err = s.client.AddHosts(s.space, strings.Fields(arg))
 	case cmd == "/drop-host":
 		var key [32]byte
-		if key, err = node.ParseKey(arg); err == nil {
+		if key, err = link.ParseKey(arg); err == nil {
 			err = s.client.DropHost(s.space, key)
 		}
 	case cmd == "/history":
@@ -423,6 +454,8 @@ func (s *session) handle(input string) (quit bool) {
 	switch {
 	case errors.Is(err, core.ErrForbidden):
 		s.info("У вас немає на це права. Попросіть власника виконати: /allow %s", s.client.User())
+	case errors.Is(err, core.ErrRejected):
+		s.info("Правила цього чату не приймають таке повідомлення: %v", err)
 	case err != nil:
 		s.info("Не вдалося: %v", err)
 	}

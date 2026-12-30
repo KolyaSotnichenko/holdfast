@@ -69,8 +69,8 @@ func TestACL1WhoMayDoWhat(t *testing.T) {
 
 		{"owner sets hosts", func(s *space, p *Op) *Op { return s.op(owner, KindHosts, s.hosts(owner), p) }, true},
 		{"admin sets hosts", func(s *space, p *Op) *Op { return s.op(admin, KindHosts, s.hosts(admin), p) }, false},
-		{"owner sets rules", func(s *space, p *Op) *Op { return s.op(owner, KindRules, nil, p) }, true},
-		{"admin sets rules", func(s *space, p *Op) *Op { return s.op(admin, KindRules, nil, p) }, false},
+		{"owner sets rules", func(s *space, p *Op) *Op { return s.op(owner, KindRules, EncodeRules(nil), p) }, true},
+		{"admin sets rules", func(s *space, p *Op) *Op { return s.op(admin, KindRules, EncodeRules(nil), p) }, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, g, parent := setup(t, false)

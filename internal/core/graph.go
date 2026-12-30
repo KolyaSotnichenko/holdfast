@@ -61,6 +61,8 @@ type node struct {
 	children []int
 	before   *aclSet // acl-операції серед предків
 	after    *aclSet // те саме й ця операція, якщо вона acl
+
+	rulesAfter *ruleSet // операції rules серед предків і ця, якщо вона rules
 }
 
 // waiting це операція з невідомими батьками.
@@ -75,6 +77,7 @@ type Graph struct {
 	space    ID
 	manifest Manifest
 	limits   Limits
+	engine   RulesEngine
 
 	nodes []node
 	index map[ID]int
@@ -91,8 +94,9 @@ type Graph struct {
 	rejectedQueue []ID // спершу найстаріші
 }
 
-// NewGraph починає простір з операції genesis.
-func NewGraph(genesis *Op, limits Limits) (*Graph, error) {
+// NewGraph починає простір з операції genesis. Якщо engine це nil, вузол не вміє
+// виконувати правила й відхиляє операції, яким вони потрібні.
+func NewGraph(genesis *Op, limits Limits, engine RulesEngine) (*Graph, error) {
 	if genesis.Kind() != KindGenesis {
 		return nil, fmt.Errorf("%w: %s is not a genesis operation", ErrBadKind, genesis.Kind())
 	}
@@ -107,7 +111,8 @@ func NewGraph(genesis *Op, limits Limits) (*Graph, error) {
 		space:      genesis.ID(),
 		manifest:   *genesis.manifest,
 		limits:     limits,
-		nodes:      []node{{op: genesis, before: none, after: none}},
+		engine:     engine,
+		nodes:      []node{{op: genesis, before: none, after: none, rulesAfter: &ruleSet{}}},
 		index:      map[ID]int{genesis.ID(): 0},
 		pending:    map[ID]*waiting{},
 		waitingFor: map[ID][]ID{},
@@ -286,15 +291,31 @@ func (g *Graph) remember(id ID, cause error) {
 func (g *Graph) insert(op *Op) error {
 	n := node{op: op, parents: make([]int, len(op.body.Parents))}
 	sets := make([]*aclSet, len(n.parents))
+	rules := make([]*ruleSet, len(n.parents))
 	for i, p := range op.body.Parents {
 		n.parents[i] = g.index[p]
-		sets[i] = g.nodes[n.parents[i]].after
+		sets[i], rules[i] = g.nodes[n.parents[i]].after, g.nodes[n.parents[i]].rulesAfter
 	}
 	n.before = unionACL(sets)
 	if err := g.authorize(op, n.before); err != nil {
 		return err
 	}
+	n.rulesAfter = g.unionRules(rules)
+	switch op.Kind() {
+	case KindRules:
+		if err := g.checkRules(op, n.rulesAfter); err != nil {
+			return err
+		}
+	case KindData:
+		if err := g.applyRules(op, n.rulesAfter, g.standingIn(n.before, op.author)); err != nil {
+			return err
+		}
+	}
 	self := len(g.nodes)
+	if op.rules != nil {
+		// Ця операція посилається на всі попередні, тож у порядку вона остання.
+		n.rulesAfter = &ruleSet{append(slices.Clone(n.rulesAfter.ops), self), self}
+	}
 	n.after = n.before
 	if op.acl != nil {
 		// self поки що найбільший індекс, тож множина лишається відсортованою.
