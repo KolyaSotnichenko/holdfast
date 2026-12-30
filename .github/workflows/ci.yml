@@ -69,10 +69,6 @@ jobs:
       - run: npm test
       - run: npm run check
       - run: npm install --no-save --ignore-scripts playwright@1.63.0 && npx playwright install --with-deps ${{ matrix.engine }}
-      - if: matrix.engine == 'firefox' && matrix.scenario == 'test:e2e:site'
-        run: GECKO=$(command -v geckodriver || echo $GECKOWEBDRIVER/geckodriver) node web/test/probe.mjs
-        env:
-          BROWSER: firefox
       - run: npm run ${{ matrix.scenario }}
         env:
           BROWSER: ${{ matrix.engine }}

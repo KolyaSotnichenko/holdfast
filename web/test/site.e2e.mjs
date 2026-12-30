@@ -58,7 +58,7 @@ window.tries = tries`,
     'js/lib.js': 'export const text = "модуль працює"',
     'data.json': '{"ok":"дані є"}',
     'escape.html': `<!doctype html><title>Втеча</title><p>втікаю</p><script>location.href = '${out}/navigate?secret'</script>`,
-    'form.html': `<!doctype html><title>Форма</title><form action="${out}/form" method="post"><button>надіслати</button></form><script>document.forms[0].submit()</script>`,
+    'form.html': `<!doctype html><title>Форма</title><form action="${out}/form" method="post"><button>надіслати</button></form><script>try { document.forms[0].submit() } catch {} // Firefox кидає помилку</script>`,
     'img/pic.png': png,
     'video.bin': Buffer.alloc(5 << 20, version)
   }
@@ -190,7 +190,9 @@ try {
   await shot(olya, 'site-renew')
   await renew.tap()
   await heading(olya, 'Друга версія')
-  log(`нова версія в читача через ${Date.now() - updated} мс після команди`)
+  const delay = Date.now() - updated
+  log(`нова версія в читача через ${delay} мс після команди`)
+  assert.ok(delay < 3_000, 'хости не повідомили читача одразу (SYNC-3)')
 
   // SITE-9: друга вкладка поруч, потім без сайту-переглядача й без хостів.
   const second = await tab(olya.context(), 'Друга вкладка')
