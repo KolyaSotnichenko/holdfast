@@ -47,6 +47,12 @@
 | [Range-Based Set Reconciliation](https://arxiv.org/abs/2212.13567), Meyer, 2022 | Швидша синхронізація (SYNC-6). Чернетка без рецензії |
 | [Delta State Replicated Data Types](https://arxiv.org/abs/1603.01529), Almeida та ін., 2016 | Якщо знадобляться компактні дельти для клієнтів |
 
+## M7: великі файли шматками
+
+| Джерело | Навіщо |
+|---|---|
+| [High Availability in DHTs: Erasure Coding vs. Replication](https://publications.csail.mit.edu/abstracts/abstracts05/rodrigo3/rodrigo3.html), Rodrigues і Liskov, 2005 | Коли шматки вигідніші за повні копії, а коли ні (D-37) |
+
 ## Книги
 
 | Книга | Які розділи давати |
