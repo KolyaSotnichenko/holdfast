@@ -4,8 +4,8 @@
 //   npm run test:e2e            BROWSER=firefox вибирає рушій, SHOTS=тека зберігає знімки
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { createSocket } from 'node:dgram'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createSocket } from 'node:dgram'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
@@ -74,19 +74,35 @@ class Relay {
   leave () { for (const f of this.flows.values()) f.dead = true }
 }
 
+// Порти, з яких система роздає тимчасові, починаються в Linux із 32768. Беремо нижчі: інакше,
+// доки хост вимкнено, його порт може зайняти браузер, і хост не підніметься.
+let nextPort = 20_000 + Math.floor(Math.random() * 10_000)
+async function freePort (ip) {
+  for (let tries = 0; tries < 100; tries++) {
+    const port = nextPort++
+    const socket = createSocket('udp4')
+    const free = await new Promise(resolve => {
+      socket.once('error', () => resolve(false))
+      socket.bind(port, ip, () => resolve(true))
+    })
+    socket.close()
+    if (free) return port
+  }
+  throw new Error('no free UDP port')
+}
+
 class Host {
-  constructor (n, ip = address, extra = []) { this.dir = path.join(work, `host${n}`); this.ip = ip; this.listen = [`/ip4/${ip}/udp/0/quic-v1`]; this.extra = extra }
+  constructor (n, ip = address, extra = []) { this.dir = path.join(work, `host${n}`); this.ip = ip; this.extra = extra }
 
   async start () {
-    this.proc = launch('run', '--dir', this.dir, ...this.listen.flatMap(l => ['--listen', l]), ...this.extra)
-    this.status = await until('host started', 20_000, () => { try { return this.read() } catch { return undefined } })
-    if (this.listen.length > 1) return
-    // Порт запам'ятовуємо: після перезапуску адреса має лишитися тією самою.
-    // Оголошену адресу (--announce) не беремо: той порт належить пересилачу.
-    const udp = this.status.addrs.find(a => a.startsWith(`/ip4/${this.ip}/`) && a.includes('/quic-v1')).split('/p2p/')[0]
-    this.listen = [udp, udp.replace('/quic-v1', '/webrtc-direct')]
-    await this.kill()
-    await this.start()
+    // Порт сталий: після перезапуску адреса має лишитися тією самою.
+    this.port ??= await freePort(this.ip)
+    const udp = `/ip4/${this.ip}/udp/${this.port}`
+    this.proc = launch('run', '--dir', this.dir, '--listen', `${udp}/quic-v1`, '--listen', `${udp}/webrtc-direct`, ...this.extra)
+    this.status = await until('host started', 20_000, () => {
+      if (this.proc.exitCode !== null) throw new Error(`host exited on start: ${this.proc.text}`)
+      try { return this.read() } catch { return undefined }
+    })
   }
 
   read () { return JSON.parse(execFileSync(daemon, ['status', '--json', '--dir', this.dir], { env, encoding: 'utf8', stdio: 'pipe' })) }
@@ -294,7 +310,7 @@ try {
   await relay.start()
   const far = new Host(5, '127.0.0.1', ['--announce', `/ip4/${address}/udp/${relay.port}/quic-v1`])
   await far.start()
-  relay.to = Number(far.listen[0].split('/')[4])
+  relay.to = far.port
   const roamer = await phone('Мандрівник')
   await roamer.goto(url)
   await ready(roamer)
