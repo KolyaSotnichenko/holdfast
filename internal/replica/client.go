@@ -202,6 +202,18 @@ func (c *Client) Queued(id core.ID) (total, unsaved int) {
 	return len(sp.queue), unsaved
 }
 
+// Receipts повертає, скільки хостів чинного пулу підтвердили операцію.
+func (c *Client) Receipts(space, op core.ID) (n int) {
+	if sp := c.spaces[space]; sp != nil && sp.Graph() != nil {
+		for _, h := range hostsOf(sp.Graph().Pool()) {
+			if sp.acks[op][h] {
+				n++
+			}
+		}
+	}
+	return n
+}
+
 // Status повертає стан простору й останню відмову хоста.
 func (c *Client) Status(id core.ID) (SpaceStatus, net.Code) {
 	sp := c.spaces[id]
@@ -209,6 +221,16 @@ func (c *Client) Status(id core.ID) (SpaceStatus, net.Code) {
 		return SpaceStatus{Degraded: true}, ""
 	}
 	return c.view.spaceStatus(sp.Graph()), sp.refused
+}
+
+// Reachable каже, чи відповідає хоч один активний хост простору.
+func (c *Client) Reachable(id core.ID) bool {
+	sp := c.spaces[id]
+	return sp != nil && sp.Graph() != nil && c.reachable(sp)
+}
+
+func (c *Client) reachable(sp *opened) bool {
+	return slices.ContainsFunc(c.view.active(sp.Graph()), func(n net.NodeID) bool { return c.view.status(n) == Alive })
 }
 
 // Unreliable каже, чи провалив хост останній аудит.
@@ -411,7 +433,7 @@ func (c *Client) heartbeat() {
 		hosts := sp.known
 		if sp.Graph() != nil {
 			hosts = c.view.active(sp.Graph())
-			if !slices.ContainsFunc(hosts, func(n net.NodeID) bool { return c.view.status(n) == Alive }) {
+			if !c.reachable(sp) {
 				hosts = uniqueExcept(append(hosts, sp.known...), c.self)
 			}
 		}

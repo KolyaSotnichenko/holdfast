@@ -81,3 +81,13 @@ type Event struct {
 
 // Observer отримує події. Викликати з нього методи вузла не можна.
 type Observer func(Event)
+
+// Faster ділить усі проміжки часу на n. Лише для тестів зі справжніми процесами
+// (D-29).
+func (c Config) Faster(n time.Duration) Config {
+	for _, d := range []*time.Duration{&c.Sync.PullTimeout, &c.Heartbeat, &c.Suspect, &c.Down, &c.HeadsEvery,
+		&c.Subscribed, &c.Surplus, &c.Hold, &c.HoldMargin, &c.LeaveGrace, &c.AuditEvery, &c.RetryMin, &c.RetryMax} {
+		*d /= n
+	}
+	return c
+}

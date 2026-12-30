@@ -45,6 +45,8 @@ type Bolt struct {
 type job struct {
 	batch Batch
 	done  func(error)
+
+	flushed chan<- struct{} // якщо задано, записувати нічого
 }
 
 // OpenBolt відкриває або створює базу. post має виконати функцію в циклі подій
@@ -83,7 +85,7 @@ func OpenBolt(path string, post func(func())) (*Bolt, error) {
 func (b *Bolt) Commit(batch Batch, done func(error)) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.queue = append(b.queue, job{batch, done})
+	b.queue = append(b.queue, job{batch: batch, done: done})
 	b.wake.Signal()
 }
 
@@ -102,6 +104,10 @@ func (b *Bolt) write() {
 		j := b.queue[0]
 		b.queue = b.queue[1:]
 		b.mu.Unlock()
+		if j.flushed != nil {
+			close(j.flushed)
+			continue
+		}
 		// Update повертається після fsync даних і метасторінки.
 		err := b.db.Update(func(tx *bbolt.Tx) error { return apply(tx, &j.batch) })
 		b.post(func() { j.done(err) })
@@ -212,4 +218,13 @@ func (b *Bolt) Close() error {
 	b.mu.Unlock()
 	<-b.stopped
 	return b.db.Close()
+}
+
+// Flush закриває done, коли записано все, що було в черзі. Не залежить від циклу
+// подій, тому на done можна чекати й у ньому.
+func (b *Bolt) Flush(done chan<- struct{}) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.queue = append(b.queue, job{flushed: done})
+	b.wake.Signal()
 }
