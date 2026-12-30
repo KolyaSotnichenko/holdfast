@@ -95,7 +95,7 @@ export function showSite (client: Holdfast, home: () => void, space: string, not
         ? `Надсилаю на хости: ${Math.floor((1 - v.unsaved / most) * 100)} %. Не закривайте сторінку.${v.online ? '' : ' Чекаю на зв\'язок.'}`
         : v.version === '' ? (v.ready ? 'Сайту ще немає.' : 'Шукаю хости…')
           : `Опубліковано${v.copies > 0 ? `, ${copiesText(v.copies)}` : ''}.`
-    // Чесно кажемо, скільки втрат сайт переживе (D-41).
+    // Чесно кажемо, скільки втрат сайт переживе (D-42).
     few.hidden = v.unsaved > 0 || v.version === '' || v.hosts.length > 1
     few.textContent = 'Копія поки лише одна. Якщо цей комп\'ютер вимкнуть, сайт не відкриється, доки той не повернеться.'
     if (linked || v.version === '' || v.unsaved > 0) return
