@@ -75,7 +75,7 @@ const oldWorker = addr => `onmessage = ({ data }) => {
   postMessage(data.method in known ? { result: data.call, value: known[data.method] } : { result: data.call, error: 'the core has no ' + data.method, code: 'error' })
 }`
 const oldBuild = addr => ({
-  '': `<!doctype html><title>Стара збірка</title><script>navigator.serviceWorker.register('./sw.js')</script>`,
+  '': `<!doctype html><meta charset="utf-8"><title>Стара збірка</title><script>navigator.serviceWorker.register('./sw.js')</script>`,
   'app.css': '',
   'worker.js': oldWorker(addr),
   'core.wasm.gz': '',
