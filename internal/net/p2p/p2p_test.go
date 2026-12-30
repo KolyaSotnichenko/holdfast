@@ -266,3 +266,20 @@ func TestBrowserAddressIsStable(t *testing.T) {
 		t.Errorf("before %v, after %v", first, second)
 	}
 }
+
+// T-LC-5 (LC-5a). Телефон перейшов в іншу мережу й прийшов знову, а старе з'єднання для
+// хоста ще здається живим. Відповіді мають іти новим.
+func TestLC5RepliesFollowTheNewConnection(t *testing.T) {
+	t.Parallel()
+	host := start(t, "host", nil)
+	before := start(t, "client", asClient)
+	before.learn(t, host.Addrs())
+	until(t, "first connection", send(before, host, &net.Ping{}))
+	until(t, "reply over it", send(host, before, &net.Pong{}))
+	time.Sleep(staleAfter + 500*time.Millisecond)
+
+	after := start(t, "client", asClient)
+	after.learn(t, host.Addrs())
+	until(t, "second connection", send(after, host, &net.Heads{Space: core.ID{1}}))
+	until(t, "reply over the new one", send(host, after, &net.Heads{Space: core.ID{2}}))
+}

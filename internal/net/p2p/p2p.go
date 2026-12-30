@@ -148,6 +148,7 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 		t.host.SetStreamHandler(protocol.ID(p), func(s network.Stream) { t.receive(p, s) })
 	}
 	t.host.SetStreamHandler(protoPeers, t.answerPeers)
+	t.host.Network().Notify(&network.NotifyBundle{ConnectedF: t.replaceStale})
 	sub, err := t.host.EventBus().Subscribe(new(event.EvtPeerIdentificationCompleted))
 	if err != nil {
 		return nil, err
@@ -393,6 +394,23 @@ func (t *Transport) deliver(r route, o *outbox) {
 		}
 		if t.ctx.Err() != nil {
 			return
+		}
+	}
+}
+
+// staleAfter відрізняє повторне з'єднання від кількох спроб, зроблених одночасно.
+const staleAfter = 3 * time.Second
+
+// replaceStale закриває попередні з'єднання вузла, який щойно прийшов знову. Вузол
+// робить це, лише коли старе для нього вже не діє, наприклад телефон перейшов з Wi-Fi на
+// мобільну мережу. Без цього відповіді ще довго йшли б у нікуди.
+func (t *Transport) replaceStale(_ network.Network, fresh network.Conn) {
+	if fresh.Stat().Direction != network.DirInbound {
+		return
+	}
+	for _, c := range t.host.Network().ConnsToPeer(fresh.RemotePeer()) {
+		if c.Stat().Direction == network.DirInbound && fresh.Stat().Opened.Sub(c.Stat().Opened) > staleAfter {
+			go c.Close()
 		}
 	}
 }
