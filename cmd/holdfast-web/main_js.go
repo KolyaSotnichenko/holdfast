@@ -123,7 +123,7 @@ func start(args []js.Value) (any, error) {
 
 	api := map[string]any{"user": a.user.String()}
 	for name, f := range map[string]func([]js.Value) (any, error){
-		"handle": a.handle, "resume": a.resume, "spaces": a.spaces, "join": a.join, "create": a.create,
+		"handle": a.handle, "resume": a.resume, "reconnected": a.reconnected, "spaces": a.spaces, "join": a.join, "create": a.create,
 		"addHosts": a.addHosts, "dropHost": a.dropHost, "append": a.append, "setRole": a.setRole, "view": a.view,
 		"invite": a.invite, "readCodes": a.readCodes,
 	} {
@@ -269,6 +269,14 @@ func (a *app) handle(args []js.Value) (any, error) {
 }
 
 func (a *app) resume([]js.Value) (any, error) { a.client.Resume(); return nil, nil }
+
+func (a *app) reconnected(args []js.Value) (any, error) {
+	host, err := link.ParseKey(args[0].String())
+	if err == nil {
+		a.client.Reconnected(host)
+	}
+	return nil, err
+}
 
 func (a *app) spaces([]js.Value) (any, error) {
 	return toList(a.client.Spaces(), func(id core.ID) any { return id.String() }), nil

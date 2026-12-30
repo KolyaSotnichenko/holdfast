@@ -34,6 +34,8 @@ export interface NetworkOptions {
   book: Book
   onMessage: (from: string, protocol: string, raw: Uint8Array) => void
   onBook: (book: Book) => void
+  /** З'явилося з'єднання з вузлом: те, що загубилося дорогою, варто надіслати знову. */
+  onConnect: (id: string) => void
 }
 
 interface Outbox { queue: Uint8Array[], bytes: number, running: boolean, stream?: Stream | undefined }
@@ -97,9 +99,20 @@ export class Network {
       .map(c => nodeOf(c.remotePeer)).filter(id => id !== undefined).sort()
   }
 
-  /** Забуває про паузи між спробами: мережа щойно з'явилася. */
-  resume (): void {
+  /**
+   * Мережа могла змінитися: забуває про паузи між спробами й закриває з'єднання, які вже
+   * не відповідають. Після переходу з Wi-Fi на мобільну мережу вони ще довго здаються живими.
+   */
+  async resume (): Promise<void> {
     for (const r of this.#remotes.values()) r.retryAt = r.backoff = 0
+    await Promise.all(this.#node.getConnections().map(async conn => {
+      try {
+        const stream = await conn.newStream(PEERS, { signal: AbortSignal.timeout(ASK_TIMEOUT) })
+        stream.abort(new Error('done'))
+      } catch (err) {
+        conn.abort(err as Error)
+      }
+    }))
   }
 
   /** Не чекає на мережу: що не вміщується в чергу, губиться, ядро повторить. */
@@ -165,6 +178,7 @@ export class Network {
     try {
       const conn = await this.#node.dial(targets, { signal: AbortSignal.timeout(DIAL_TIMEOUT) })
       this.#remember(nodeOf(peer)!, [plain(conn.remoteAddr)])
+      this.#options.onConnect(nodeOf(peer)!)
       return conn
     } catch {
       return undefined
@@ -227,7 +241,9 @@ export class Network {
   #remember (id: string, addrs: string[]): void {
     const old = this.#book.get(id)
     if (addrs.length === 0 || (old === undefined && this.#book.size >= BOOK_PEERS)) return
-    const all = [...new Set([...addrs, ...(old ?? [])])]
+    let all = [...new Set([...addrs, ...(old ?? [])])]
+    // Адреса самого комп'ютера корисна, лише якщо інших немає (NET-5).
+    if (!all.every(isLoopback)) all = all.filter(a => !isLoopback(a))
     const merged = all.slice(0, BOOK_ADDRS)
     const usable = all.find(isBrowserAddress)
     if (usable !== undefined && !merged.some(isBrowserAddress)) merged[BOOK_ADDRS - 1] = usable

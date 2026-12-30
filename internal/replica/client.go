@@ -233,6 +233,19 @@ func (c *Client) Resume() {
 	c.resend()
 }
 
+// Reconnected кажуть, коли з'єднання з хостом відновилося: усе, що загубилося дорогою до
+// нього, повторюємо одразу, а не за розкладом. Про інші хости це нічого не каже.
+func (c *Client) Reconnected(host net.NodeID) {
+	if c.stopped {
+		return
+	}
+	for _, sp := range c.spaces {
+		delete(sp.retries, host)
+	}
+	c.env.Send(host, &net.Ping{})
+	c.resend()
+}
+
 // Receipts повертає, скільки хостів чинного пулу підтвердили операцію.
 func (c *Client) Receipts(space, op core.ID) (n int) {
 	if sp := c.spaces[space]; sp != nil && sp.Graph() != nil {

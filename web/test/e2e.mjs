@@ -48,16 +48,44 @@ function launch (...args) {
   return p
 }
 
+/**
+ * Пересилає UDP до хоста. leave() вдає перехід телефона з Wi-Fi на мобільну мережу: пакети
+ * старих з'єднань мовчки зникають, нові з'єднання працюють.
+ */
+class Relay {
+  async start () {
+    this.socket = createSocket('udp4')
+    this.flows = new Map()
+    this.socket.on('message', (data, from) => {
+      let flow = this.flows.get(from.port)
+      if (flow === undefined) {
+        const up = createSocket('udp4')
+        // Хост каже браузеру, звідки той прийшов. Відповідь «127.0.0.1» Firefox відкидає.
+        up.bind(0, address)
+        this.flows.set(from.port, flow = { up, dead: false })
+        up.on('message', back => { if (!flow.dead) this.socket.send(back, from.port, from.address) })
+        up.unref()
+      }
+      if (!flow.dead) flow.up.send(data, this.to, '127.0.0.1')
+    })
+    await new Promise(resolve => this.socket.bind(0, address, resolve))
+    this.socket.unref()
+    this.port = this.socket.address().port
+  }
+
+  leave () { for (const f of this.flows.values()) f.dead = true }
+}
+
 // Порти, з яких система роздає тимчасові, починаються в Linux із 32768. Беремо нижчі: інакше,
 // доки хост вимкнено, його порт може зайняти браузер, і хост не підніметься.
 let nextPort = 20_000 + Math.floor(Math.random() * 10_000)
-async function freePort () {
+async function freePort (ip) {
   for (let tries = 0; tries < 100; tries++) {
     const port = nextPort++
     const socket = createSocket('udp4')
     const free = await new Promise(resolve => {
       socket.once('error', () => resolve(false))
-      socket.bind(port, address, () => resolve(true))
+      socket.bind(port, ip, () => resolve(true))
     })
     socket.close()
     if (free) return port
@@ -66,13 +94,13 @@ async function freePort () {
 }
 
 class Host {
-  constructor (n) { this.dir = path.join(work, `host${n}`) }
+  constructor (n, ip = address, extra = []) { this.dir = path.join(work, `host${n}`); this.ip = ip; this.extra = extra }
 
   async start () {
     // Порт сталий: після перезапуску адреса має лишитися тією самою.
-    this.port ??= await freePort()
-    const udp = `/ip4/${address}/udp/${this.port}`
-    this.proc = launch('run', '--dir', this.dir, '--listen', `${udp}/quic-v1`, '--listen', `${udp}/webrtc-direct`)
+    this.port ??= await freePort(this.ip)
+    const udp = `/ip4/${this.ip}/udp/${this.port}`
+    this.proc = launch('run', '--dir', this.dir, '--listen', `${udp}/quic-v1`, '--listen', `${udp}/webrtc-direct`, ...this.extra)
     this.status = await until('host started', 20_000, () => {
       if (this.proc.exitCode !== null) throw new Error(`host exited on start: ${this.proc.text}`)
       try { return this.read() } catch { return undefined }
@@ -278,6 +306,30 @@ try {
   log(`новий запис видно за ${Date.now() - typed} мс`)
   await message(late, 'відповідь у довгому чаті', 'saved')
   log(`і збережено за ${Date.now() - typed} мс`)
+
+  // Телефон переходить з однієї мережі в іншу.
+  const relay = new Relay()
+  await relay.start()
+  const far = new Host(5, '127.0.0.1', ['--announce', `/ip4/${address}/udp/${relay.port}/quic-v1`])
+  await far.start()
+  relay.to = far.port
+  const roamer = await phone('Мандрівник')
+  await roamer.goto(url)
+  await ready(roamer)
+  const own = await setName(roamer, 'Мандрівник')
+  await roamer.getByRole('button', { name: 'Створити чат' }).tap()
+  await roamer.getByLabel('Коди згоди хостів').fill(far.allow(own))
+  await roamer.getByRole('button', { name: 'Створити', exact: true }).tap()
+  await write(roamer, 'через Wi-Fi')
+  await message(roamer, 'через Wi-Fi', 'saved')
+  for (const [hint, text, limit] of [[false, 'через мобільну мережу', 40_000], [true, 'знову через Wi-Fi', 15_000]]) {
+    relay.leave()
+    if (hint) await roamer.evaluate(() => { dispatchEvent(new Event('online')) })
+    const left = Date.now()
+    await write(roamer, text)
+    await roamer.locator('.msg[data-state=saved]').filter({ hasText: text }).waitFor({ timeout: limit })
+    log(`зміна мережі${hint ? ', про яку сказав браузер' : ''}: збережено через ${((Date.now() - left) / 1000).toFixed(1)} с`)
+  }
 
   for (const p of pages) assert.deepEqual(p.errors.filter(e => !/net::ERR|Failed to load resource|ServiceWorker/.test(e)), [], p.name)
   log('усе гаразд')

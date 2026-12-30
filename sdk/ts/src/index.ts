@@ -101,6 +101,7 @@ export class Holdfast {
       seed: nodeSeed,
       book,
       onMessage: (from, protocol, raw) => { h.#post({ from, protocol, raw }, [raw.buffer as ArrayBuffer]) },
+      onConnect: id => { h.#call('reconnected', id).catch(() => {}) },
       onBook: (next: Book) => { h.#call('saveBook', next).catch((err: Error) => { h.#fail(err.message) }) }
     })
     const { user, spaces } = await h.#call<{ user: string, spaces: string[] }>('start', options.core)
@@ -110,6 +111,14 @@ export class Holdfast {
     const wake = (): void => { if (document.visibilityState === 'visible') h.resume() }
     document.addEventListener('visibilitychange', wake)
     addEventListener('online', wake)
+    // Подія приходить і тоді, коли змінилася лише оцінка швидкості, тому порівнюємо вид мережі.
+    const net = (navigator as { connection?: EventTarget & { type?: string } }).connection
+    let type = net?.type
+    net?.addEventListener('change', () => {
+      if (net.type === type) return
+      type = net.type
+      wake()
+    })
     setInterval(() => {
       if (document.visibilityState === 'visible') for (const id of h.#watched.keys()) h.#refresh(id)
     }, REFRESH)
@@ -122,8 +131,7 @@ export class Holdfast {
   }
 
   resume (): void {
-    this.#network?.resume()
-    this.#call('resume').catch(() => {})
+    this.#network?.resume().then(async () => { await this.#call('resume') }).catch(() => {})
   }
 
   /** Створює простір і повертає його id. */
