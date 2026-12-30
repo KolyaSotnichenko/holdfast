@@ -60,6 +60,8 @@ class Relay {
       let flow = this.flows.get(from.port)
       if (flow === undefined) {
         const up = createSocket('udp4')
+        // Хост каже браузеру, звідки той прийшов. Відповідь «127.0.0.1» Firefox відкидає.
+        up.bind(0, address)
         this.flows.set(from.port, flow = { up, dead: false })
         up.on('message', back => { if (!flow.dead) this.socket.send(back, from.port, from.address) })
         up.unref()
