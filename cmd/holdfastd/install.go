@@ -223,7 +223,7 @@ func (a app) uninstall(_ context.Context, args []string) error {
 		return err
 	}
 	if !*yes {
-		fmt.Fprintf(a.out, "Буде видалено службу і все в %s: ключі, чати й копії чужих даних, які зберігає хост.\n"+
+		fmt.Fprintf(a.out, "Буде видалено службу і все в %s: ключі, чати, сайти й копії чужих даних, які зберігає хост.\n"+
 			"Без ключів повернути доступ до своїх просторів неможливо.\nВведіть yes, щоб видалити: ", root)
 		answer, _ := bufio.NewReader(io.LimitReader(a.in, 100)).ReadString('\n')
 		if strings.TrimSpace(answer) != "yes" {
@@ -231,8 +231,10 @@ func (a app) uninstall(_ context.Context, args []string) error {
 			return nil
 		}
 	}
-	if used, err := node.InUse(chatDir(root)); err == nil && used {
-		return errors.New("a chat is still open, close it first")
+	for _, dir := range []string{chatDir(root), siteDir(root)} {
+		if used, err := node.InUse(dir); err == nil && used {
+			return errors.New("a chat or a site is still open, close it first")
+		}
 	}
 	if svc, err := userService(); err == nil {
 		switch unit, err := os.ReadFile(svc.path); {
@@ -289,7 +291,7 @@ func (s *service) program(root string) string {
 // лишилося (OPS-3).
 func removeData(root string) (left []string, err error) {
 	files := []string{binPath(root), binPath(root) + store.TempSuffix}
-	for _, dir := range []string{hostDir(root), chatDir(root)} {
+	for _, dir := range []string{hostDir(root), chatDir(root), siteDir(root)} {
 		for _, f := range node.Files() {
 			files = append(files, filepath.Join(dir, f))
 		}
@@ -299,7 +301,7 @@ func removeData(root string) (left []string, err error) {
 			return nil, err
 		}
 	}
-	for _, dir := range []string{filepath.Dir(binPath(root)), hostDir(root), chatDir(root), root} {
+	for _, dir := range []string{filepath.Dir(binPath(root)), hostDir(root), chatDir(root), siteDir(root), root} {
 		os.Remove(dir) // непорожню теку ОС не видалить
 	}
 	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {

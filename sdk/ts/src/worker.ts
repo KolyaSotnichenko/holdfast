@@ -20,18 +20,20 @@ const post = (m: FromWorker): void => { scope.postMessage(m) }
 const crashed = (reason: string): void => { core = undefined; post({ crashed: reason }) }
 
 const methods: Record<string, (...args: any[]) => Promise<unknown>> = {
-  /** Чекає, доки інша вкладка віддасть сховище, і відкриває його. */
-  async open (database: string) {
+  /** Відкриває сховище. Якщо його зайняла інша вкладка, чекає або лише читає. */
+  async open (database: string, busy: 'wait' | 'read') {
     const lock = `holdfast:${database}`
+    let readonly = false
     await new Promise<void>((resolve, reject) => {
       const hold = async (): Promise<void> => { resolve(); await new Promise(() => {}) }
       navigator.locks.request(lock, { ifAvailable: true }, async got => {
         if (got !== null) { await hold(); return }
+        if (busy === 'read') { readonly = true; resolve(); return }
         post({ waiting: true })
         navigator.locks.request(lock, hold).catch(reject)
       }).catch(reject)
     })
-    store = await Store.open(database)
+    store = await Store.open(database, readonly)
     return { nodeSeed: await store.seed('node'), book: await store.get('book') ?? {} }
   },
 

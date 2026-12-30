@@ -44,6 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         engine: [chromium, firefox]
+        scenario: ["test:e2e", "test:e2e:site"]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -58,7 +59,7 @@ jobs:
       - run: npm test
       - run: npm run check
       - run: npm install --no-save --ignore-scripts playwright@1.63.0 && npx playwright install --with-deps ${{ matrix.engine }}
-      - run: npm run test:e2e
+      - run: npm run ${{ matrix.scenario }}
         env:
           BROWSER: ${{ matrix.engine }}
 

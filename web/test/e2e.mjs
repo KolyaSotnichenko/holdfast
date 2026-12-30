@@ -3,50 +3,17 @@
 //
 //   npm run test:e2e            BROWSER=firefox вибирає рушій, SHOTS=тека зберігає знімки
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, rmSync } from 'node:fs'
 import { createSocket } from 'node:dgram'
-import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
+import { address, buildDaemon, call, cleanup, dump, Host, launch, log, root, serve, until, work } from './hosts.mjs'
 
 const playwright = createRequire(import.meta.url)('playwright')
 const engine = process.env.BROWSER ?? 'chromium'
-const root = path.join(import.meta.dirname, '../..')
-const dist = path.join(root, 'web/dist')
-const work = mkdtempSync(path.join(os.tmpdir(), 'holdfast-e2e-'))
 const shots = process.env.SHOTS
-const daemon = path.join(work, 'holdfastd.test')
-const env = { ...process.env, HOLDFAST_TEST_DAEMON: '1' }
-const children = new Set()
-const started = Date.now()
-
-// Хости слухають на адресі в локальній мережі, як справжні: Firefox не з'єднується через
-// WebRTC з адресою самого комп'ютера.
-const address = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address ?? '127.0.0.1'
-
-const log = text => { console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(6)} с  ${text}`) }
-const call = (...args) => execFileSync(daemon, args, { env, encoding: 'utf8' }).trim()
-
-async function until (what, limit, check) {
-  for (const end = Date.now() + limit; Date.now() < end;) {
-    const got = await check()
-    if (got) return got
-    await new Promise(resolve => setTimeout(resolve, 100))
-  }
-  throw new Error(`${what}: not in ${limit} ms`)
-}
-
-function launch (...args) {
-  const p = spawn(daemon, args, { env })
-  p.text = ''
-  for (const s of [p.stdout, p.stderr]) s.on('data', d => { p.text += d })
-  p.say = line => p.stdin.write(line + '\n')
-  p.gone = new Promise(resolve => p.on('exit', () => { children.delete(p); resolve() }))
-  children.add(p)
-  return p
-}
+const server = serve(path.join(root, 'web/dist'))
 
 /**
  * Пересилає UDP до хоста. leave() вдає перехід телефона з Wi-Fi на мобільну мережу: пакети
@@ -76,57 +43,11 @@ class Relay {
   leave () { for (const f of this.flows.values()) f.dead = true }
 }
 
-// Порти, з яких система роздає тимчасові, починаються в Linux із 32768. Беремо нижчі: інакше,
-// доки хост вимкнено, його порт може зайняти браузер, і хост не підніметься.
-let nextPort = 20_000 + Math.floor(Math.random() * 10_000)
-async function freePort (ip) {
-  for (let tries = 0; tries < 100; tries++) {
-    const port = nextPort++
-    const socket = createSocket('udp4')
-    const free = await new Promise(resolve => {
-      socket.once('error', () => resolve(false))
-      socket.bind(port, ip, () => resolve(true))
-    })
-    socket.close()
-    if (free) return port
-  }
-  throw new Error('no free UDP port')
-}
-
-class Host {
-  constructor (n, ip = address, extra = []) { this.dir = path.join(work, `host${n}`); this.ip = ip; this.extra = extra }
-
-  async start () {
-    // Порт сталий: після перезапуску адреса має лишитися тією самою.
-    this.port ??= await freePort(this.ip)
-    const udp = `/ip4/${this.ip}/udp/${this.port}`
-    this.proc = launch('run', '--dir', this.dir, '--listen', `${udp}/quic-v1`, '--listen', `${udp}/webrtc-direct`, ...this.extra)
-    this.status = await until('host started', 20_000, () => {
-      if (this.proc.exitCode !== null) throw new Error(`host exited on start: ${this.proc.text}`)
-      try { return this.read() } catch { return undefined }
-    })
-  }
-
-  read () { return JSON.parse(execFileSync(daemon, ['status', '--json', '--dir', this.dir], { env, encoding: 'utf8', stdio: 'pipe' })) }
-  async kill () { this.proc.kill('SIGKILL'); await this.proc.gone }
-  allow (owner) { return call('allow', '--dir', this.dir, '--owner', owner, '--quota', '1MiB').split(/\s+/).find(w => w.startsWith('hfgrant1.')) }
-}
-
-const types = { html: 'text/html', js: 'text/javascript', css: 'text/css', svg: 'image/svg+xml', png: 'image/png', webmanifest: 'application/manifest+json' }
-const server = createServer((req, res) => {
-  const name = path.basename(new URL(req.url, 'http://x').pathname) || 'index.html'
-  try {
-    const body = readFileSync(path.join(dist, name))
-    res.setHeader('content-type', types[name.split('.').at(-1)] ?? 'application/octet-stream')
-    res.end(body)
-  } catch { res.statusCode = 404; res.end() }
-})
-
 let failed = false
 const browser = await playwright[engine].launch()
 const pages = []
 try {
-  execFileSync('go', ['test', '-c', '-o', daemon, './cmd/holdfastd'], { cwd: root, stdio: 'inherit' })
+  buildDaemon()
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
   const url = `http://localhost:${port}/`
@@ -341,11 +262,10 @@ try {
     console.error(`--- ${p.name}: ${p.errors.join('; ')}\n${await p.locator('body').innerText().catch(() => '')}`)
     await p.screenshot({ path: path.join(os.tmpdir(), `e2e-${pages.indexOf(p)}.png`) }).catch(() => {})
   }
-  for (const c of children) console.error(`--- ${c.spawnargs.slice(1, 4).join(' ')}\n${c.text.split('\n').slice(-12).join('\n')}`)
+  dump()
 } finally {
   await browser.close()
-  for (const c of children) c.kill('SIGKILL')
   server.close()
-  rmSync(work, { recursive: true, force: true })
+  cleanup()
 }
 process.exit(failed ? 1 : 0)

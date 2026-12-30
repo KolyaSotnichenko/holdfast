@@ -6,19 +6,23 @@ const META = 'meta' // ключі й адресна книга
 
 export class Store {
   readonly #db: IDBDatabase
+  /** Ключі вкладки, яка лише читає: на диск вони не потрапляють. */
+  readonly #temporary: Map<string, Uint8Array> | undefined
 
-  private constructor (db: IDBDatabase) {
+  private constructor (db: IDBDatabase, readonly: boolean) {
     this.#db = db
+    this.#temporary = readonly ? new Map() : undefined
   }
 
-  static async open (name: string): Promise<Store> {
+  /** readonly: базу зайняла інша вкладка. Читаємо записане й нічого не пишемо (SITE-9). */
+  static async open (name: string, readonly = false): Promise<Store> {
     const request = indexedDB.open(name, 1)
     request.onupgradeneeded = () => {
       request.result.createObjectStore(OPS, { autoIncrement: true })
       request.result.createObjectStore(DONE)
       request.result.createObjectStore(META)
     }
-    return new Store(await wait(request))
+    return new Store(await wait(request), readonly)
   }
 
   async load (): Promise<{ records: Uint8Array[], done: Uint8Array[] }> {
@@ -32,6 +36,7 @@ export class Store {
 
   /** Записує все або нічого й чекає, доки дані опиняться на диску. */
   async commit (records: Uint8Array[], done: Uint8Array[]): Promise<void> {
+    if (this.#temporary !== undefined) return
     const tx = this.#db.transaction([OPS, DONE], 'readwrite', { durability: 'strict' })
     for (const r of records) tx.objectStore(OPS).add(r)
     for (const id of done) tx.objectStore(DONE).put(id, id as BufferSource)
@@ -43,6 +48,7 @@ export class Store {
   }
 
   async set (key: string, value: unknown): Promise<void> {
+    if (this.#temporary !== undefined) return
     const tx = this.#db.transaction(META, 'readwrite', { durability: 'strict' })
     tx.objectStore(META).put(value, key)
     await finished(tx)
@@ -50,9 +56,10 @@ export class Store {
 
   /** Повертає ключ із 32 байтів, а якщо його ще немає, створює. */
   async seed (name: string): Promise<Uint8Array> {
-    const saved = await this.get<Uint8Array>(name)
+    const saved = this.#temporary !== undefined ? this.#temporary.get(name) : await this.get<Uint8Array>(name)
     if (saved !== undefined) return saved
     const fresh = crypto.getRandomValues(new Uint8Array(32))
+    this.#temporary?.set(name, fresh)
     await this.set(name, fresh)
     return fresh
   }
