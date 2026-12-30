@@ -678,3 +678,45 @@ func TestLossBeyondTheGuarantee(t *testing.T) {
 		}
 	}
 }
+
+// T-LC-4 (LC-3b): поки клієнт був вимкнений, пул повністю змінився, а старі хости
+// зникли. Клієнт дізнається про новий пул від хоста-підказки, навіть якщо той
+// відповів не одразу.
+func TestLC4StaleClientUsesHints(t *testing.T) {
+	c := newTest(t, Options{Hosts: 3})
+	reader := c.AddClient("reader")
+	hosts := func(ns []*Node) (ids []net.NodeID) {
+		for _, n := range ns {
+			ids = append(ids, n.ID)
+		}
+		return ids
+	}
+	reader.Client().Open(c.Space, hosts(c.Hosts))
+	c.until(t, time.Minute, "reader has the space", func() bool { return len(reader.Disk.Ops(c.Space)) > 1 })
+	c.Crash(reader)
+
+	var fresh []*Node
+	var grants []*core.Grant
+	for i := range 3 {
+		h := c.AddHost(fmt.Sprintf("fresh%d", i))
+		fresh = append(fresh, h)
+		grants = append(grants, c.Consent(h, core.GrantTerms{Space: c.Space}))
+	}
+	if _, err := c.Owner.Client().SetHosts(c.Space, grants); err != nil {
+		t.Fatal(err)
+	}
+	id := c.writeAndSave(t, 1)[0]
+	c.until(t, time.Hour, "old hosts removed their copies", func() bool { return len(c.Holders()) == 0 })
+	for _, h := range append(c.Hosts, fresh...) {
+		c.Crash(h)
+	}
+	c.Crash(c.Owner)
+
+	c.Start(reader)
+	reader.Client().Open(c.Space, hosts(fresh))
+	c.Run(time.Minute)
+	for _, h := range fresh {
+		c.Start(h)
+	}
+	c.until(t, 3*time.Minute, "reader found the new pool", func() bool { return reader.Client().Space(c.Space).Graph().Has(id) })
+}

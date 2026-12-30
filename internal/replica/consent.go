@@ -13,6 +13,10 @@ import (
 // що заблокував. Це налаштування, а не дані: вони зберігаються окремо від Store і
 // мають пережити втрату диска з даними.
 type Consents struct {
+	// OnChange, якщо задано, викликається після кожної зміни й до того, як про неї
+	// дізнається хтось інший. Тут налаштування треба зберегти (STORE-3).
+	OnChange func()
+
 	grants  []*core.Grant
 	ended   map[core.ID]time.Time // коли скасовано згоду
 	leaves  map[core.ID]*core.Leave
@@ -31,14 +35,60 @@ func NewConsents() *Consents {
 		blocked: map[core.ID]bool{}, banned: map[core.PublicKey]bool{}}
 }
 
+func (c *Consents) changed() {
+	if c.OnChange != nil {
+		c.OnChange()
+	}
+}
+
 // Give додає згоду, яку хост підписав.
-func (c *Consents) Give(g *core.Grant) { c.grants = append(c.grants, g) }
+func (c *Consents) Give(g *core.Grant) {
+	c.grants = append(c.grants, g)
+	c.changed()
+}
+
+// Grants повертає всі згоди, які хост давав, зокрема скасовані.
+func (c *Consents) Grants() []*core.Grant { return slices.Clone(c.grants) }
+
+// Withdrawn каже, чи скасовано згоду.
+func (c *Consents) Withdrawn(g *core.Grant) bool { return c.leaves[g.ID()] != nil }
+
+// markFull запам'ятовує, що за згодою g простір більше не вміщується (HOST-6a).
+func (c *Consents) markFull(g *core.Grant, space core.ID) {
+	if key := (fullKey{g.ID(), space}); !c.full[key] {
+		c.full[key] = true
+		c.changed()
+	}
+}
+
+func (c *Consents) setBlocked(space core.ID, on bool) {
+	if c.blocked[space] != on {
+		setFlag(c.blocked, space, on)
+		c.changed()
+	}
+}
+
+func (c *Consents) setBanned(owner core.PublicKey, on bool) {
+	if c.banned[owner] != on {
+		setFlag(c.banned, owner, on)
+		c.changed()
+	}
+}
+
+func setFlag[K comparable](m map[K]bool, k K, on bool) {
+	if on {
+		m[k] = true
+	} else {
+		delete(m, k)
+	}
+}
 
 // withdraw скасовує згоду.
 func (c *Consents) withdraw(key ed25519.PrivateKey, g *core.Grant, now time.Time) {
 	id := g.ID()
 	if c.leaves[id] == nil {
 		c.leaves[id], c.ended[id] = core.SignLeave(key, id), now
+		c.changed()
 	}
 }
 

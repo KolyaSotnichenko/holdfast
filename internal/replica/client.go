@@ -12,6 +12,9 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/sync"
 )
 
+// maxKnown обмежує кількість хостів-підказок на простір.
+const maxKnown = 64
+
 // ErrUnknownSpace: клієнт ще не має genesis цього простору.
 var ErrUnknownSpace = errors.New("replica: unknown space")
 
@@ -34,7 +37,7 @@ type Client struct {
 // opened це простір, відкритий у клієнті.
 type opened struct {
 	*sync.Space
-	known     []net.NodeID // хости, відомі до першої операції hosts
+	known     []net.NodeID // хости-підказки (LC-3b)
 	queue     []*write     // за порядком створення
 	acks      map[core.ID]map[net.NodeID]bool
 	retries   map[net.NodeID]*retry
@@ -123,10 +126,17 @@ func (c *Client) Create(m core.Manifest) (*core.Op, error) {
 	return op, c.enqueue(c.space(op.ID()), op)
 }
 
-// Open приєднує простір, який уже хтось створив. hosts це підказка, де шукати.
+// Spaces повертає простори, відкриті в клієнті.
+func (c *Client) Spaces() []core.ID { return c.ids() }
+
+// Open приєднує простір, який уже хтось створив, або додає підказки до вже
+// відкритого. hosts каже, де шукати. Довіряти їм не потрібно (LC-3b).
 func (c *Client) Open(id core.ID, hosts []net.NodeID) {
 	sp := c.space(id)
-	sp.known = slices.Clone(hosts)
+	sp.known = uniqueExcept(append(slices.Clone(hosts), sp.known...), c.self)
+	if len(sp.known) > maxKnown {
+		sp.known = uniqueExcept(slices.Clone(hosts[:min(len(hosts), maxKnown)]), c.self)
+	}
 	for _, n := range hosts {
 		sp.Announce(n, false, false)
 	}
@@ -401,6 +411,9 @@ func (c *Client) heartbeat() {
 		hosts := sp.known
 		if sp.Graph() != nil {
 			hosts = c.view.active(sp.Graph())
+			if !slices.ContainsFunc(hosts, func(n net.NodeID) bool { return c.view.status(n) == Alive }) {
+				hosts = uniqueExcept(append(hosts, sp.known...), c.self)
+			}
 		}
 		if now.Sub(sp.announced) >= c.cfg.HeadsEvery || sp.Graph() == nil {
 			sp.announced = now

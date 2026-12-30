@@ -92,6 +92,9 @@ func (h *Host) Space(id core.ID) *sync.Space {
 	return nil
 }
 
+// Spaces повертає простори, які хост зберігає.
+func (h *Host) Spaces() []core.ID { return h.ids() }
+
 // Status повертає стан простору з погляду цього хоста.
 func (h *Host) Status(id core.ID) (SpaceStatus, bool) {
 	sp := h.spaces[id]
@@ -118,14 +121,21 @@ func (h *Host) Leave(grant *core.Grant) {
 
 // BlockSpace забороняє простір і одразу видаляє його (HOST-5).
 func (h *Host) BlockSpace(id core.ID) {
-	h.consents.blocked[id] = true
+	h.consents.setBlocked(id, true)
 	h.leaveBlocked()
 }
 
 // BlockOwner забороняє всі простори власника (HOST-5).
 func (h *Host) BlockOwner(owner core.PublicKey) {
-	h.consents.banned[owner] = true
+	h.consents.setBanned(owner, true)
 	h.leaveBlocked()
+}
+
+// Unblock знімає заборону з простору або власника. Скасовані згоди не повертаються:
+// потрібна нова.
+func (h *Host) Unblock(key [32]byte) {
+	h.consents.setBlocked(key, false)
+	h.consents.setBanned(key, false)
 }
 
 func (h *Host) leaveBlocked() {
@@ -143,7 +153,7 @@ func (h *Host) leaveBlocked() {
 			default:
 				// Згода для власника діє й на інші його простори, тож її не
 				// скасовуємо, а кажемо, що цей простір більше не вміщуємо.
-				h.consents.full[fullKey{grant.ID(), id}] = true
+				h.consents.markFull(grant, id)
 			}
 		}
 	}
@@ -454,11 +464,8 @@ func (hh *hostHandler) Room(s *sync.Space, from net.NodeID, size int) net.Code {
 		}
 	}
 	if uint64(used+size) > grant.Quota {
-		key := fullKey{grant.ID(), s.ID()}
-		if !h.consents.full[key] {
-			h.consents.full[key] = true
-			h.view.learn(h.self, h.state())
-		}
+		h.consents.markFull(grant, s.ID())
+		h.view.learn(h.self, h.state())
 		return net.CodeQuota
 	}
 	return ""
