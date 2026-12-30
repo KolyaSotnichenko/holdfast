@@ -57,6 +57,9 @@ func Files() []string {
 	return files
 }
 
+// InUse каже, чи працює зараз вузол із цією текою.
+func InUse(dir string) (bool, error) { return store.InUse(filepath.Join(dir, fileData)) }
+
 type process interface {
 	Handle(from net.NodeID, raw []byte)
 	Start()

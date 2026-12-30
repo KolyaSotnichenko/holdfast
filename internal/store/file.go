@@ -5,6 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"time"
+
+	"go.etcd.io/bbolt"
+	berrors "go.etcd.io/bbolt/errors"
 )
 
 // TempSuffix мають тимчасові файли WriteFile. Після аварії такий файл може лишитися.
@@ -49,4 +53,20 @@ func SyncDir(dir string) error {
 		return err
 	}
 	return errors.Join(d.Sync(), d.Close())
+}
+
+// InUse каже, чи відкрита база зараз якимось процесом. Файлу, якого немає, не
+// створює.
+func InUse(path string) (bool, error) {
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	db, err := bbolt.Open(path, 0o600, &bbolt.Options{Timeout: 100 * time.Millisecond})
+	if errors.Is(err, berrors.ErrTimeout) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return false, db.Close()
 }
