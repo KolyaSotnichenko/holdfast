@@ -43,7 +43,7 @@ class Viewer {
   readonly #invite: string
   #target: Target
   readonly #status = h('span', { className: 'status' })
-  readonly #renew = h('button', { className: 'button small', type: 'button', hidden: true }, 'Показати нову версію')
+  readonly #renew = h('button', { className: 'button small renew', type: 'button', hidden: true }, 'Показати нову версію')
   readonly #stage = h('div', { className: 'stage' })
   readonly #bar: HTMLElement
   #frame: HTMLIFrameElement | undefined
@@ -61,8 +61,8 @@ class Viewer {
     this.#target = target
     this.#status.setAttribute('role', 'status')
     this.#renew.onclick = () => { void this.#load() }
-    this.#bar = h('header', { className: 'sitebar' }, h('span', { className: 'dot' }), h('b', {}, 'Сайт у мережі Holdfast'), this.#status, this.#renew,
-      h('button', { className: 'button small', type: 'button', onclick: () => { void share(location.href) } }, 'Поділитися'))
+    this.#bar = h('header', { className: 'sitebar' }, h('span', { className: 'dot' }), h('b', {}, 'Мережа Holdfast'), this.#status,
+      h('button', { className: 'button small', type: 'button', onclick: () => { void share(location.href) } }, 'Поділитися'), this.#renew)
     addEventListener('message', ({ source, data }) => {
       if (source === null || source !== this.#frame?.contentWindow) return
       const m = readFrame(data)

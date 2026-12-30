@@ -89,9 +89,12 @@ a { color: var(--kelp); }
 @media (min-width: 45rem) { #app { border-inline: 1px solid var(--line); } }
 
 #site { height: 100dvh; display: flex; flex-direction: column; }
-.sitebar { display: flex; align-items: center; gap: .5rem; padding: calc(.25rem + env(safe-area-inset-top)) .75rem .25rem; border-bottom: 1px solid var(--line); font-size: .8125rem; min-height: 2.75rem; }
+.sitebar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; padding: calc(.25rem + env(safe-area-inset-top)) .75rem .25rem; border-bottom: 1px solid var(--line); font-size: .8125rem; min-height: 2.75rem; }
 .sitebar b { white-space: nowrap; }
-.sitebar .status { flex: 1; min-width: 0; color: var(--muted); }
+/* Рядок стану не змінює висоти смуги, а кнопка нової версії має власний рядок: інакше вона
+   тікала б з-під пальця. */
+.sitebar .status { flex: 1 1 0; min-width: 0; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sitebar .renew { flex: 1 0 100%; }
 .sitebar .button { white-space: nowrap; }
 .dot { flex: none; width: .625rem; height: .625rem; border-radius: 50%; background: var(--kelp); }
 [data-state=offline] .dot { background: var(--muted); }

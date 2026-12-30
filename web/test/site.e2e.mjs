@@ -182,7 +182,10 @@ try {
   const space = call('site', 'list', '--dir', me).split(' ')[0]
   const updated = Date.now()
   call('site', 'update', space, content, '--dir', me)
-  await olya.getByRole('button', { name: 'Показати нову версію' }).tap()
+  const renew = olya.getByRole('button', { name: 'Показати нову версію' })
+  await renew.waitFor()
+  await shot(olya, 'site-renew')
+  await renew.tap()
   await heading(olya, 'Друга версія')
   log(`нова версія в читача через ${Date.now() - updated} мс після команди`)
 
