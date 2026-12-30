@@ -4,7 +4,12 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"flag"
+	"os"
+	"slices"
+	"strings"
 	"testing"
 )
 
@@ -49,7 +54,7 @@ func sampleOps(t testing.TB) []*Op {
 		child(KindACL, ACLChange{Key: PublicKeyOf(testKey(2)), Role: RoleWriter}.Encode(), g.ID()),
 		child(KindACL, ACLChange{Key: PublicKeyOf(testKey(2)), Revoke: true}.Encode(), g.ID()),
 		child(KindHosts, EncodeHosts([]*Grant{testGrant(t, 5, GrantTerms{Space: g.ID()}), testGrant(t, 6, GrantTerms{Owner: PublicKeyOf(owner)})}), g.ID()),
-		child(KindRules, []byte("x"), g.ID()),
+		child(KindRules, EncodeRules([]byte("module")), g.ID()),
 	}
 }
 
@@ -159,6 +164,8 @@ func TestOP3ForeignDomainRejected(t *testing.T) {
 // T-ID-1 (ID-5). Стандартна бібліотека приймає слабкі ключі, тому перевіряємо, що
 // Decode суворіший за неї.
 func TestID1WeakKeysRejected(t *testing.T) {
+	good := mustSign(t, testKey(1), Body{Space: ID{0xaa}, Parents: []ID{{1}}, Kind: KindData})
+	seen := []opVector{{"valid", good.Encode(), good.ID().String()}}
 	keys := map[string]string{
 		"order 4":               "0000000000000000000000000000000000000000000000000000000000000000",
 		"order 4, sign":         "0000000000000000000000000000000000000000000000000000000000000080",
@@ -186,6 +193,7 @@ func TestID1WeakKeysRejected(t *testing.T) {
 			for i := range 1000 {
 				op.body.Payload = []byte{byte(i), byte(i >> 8)}
 				if ed25519.Verify(key, signedMessage(domainOp, encodeBody(op)), op.sig[:]) {
+					seen = append(seen, opVector{Name: name, Op: encodeOp(op)})
 					if _, err := Decode(encodeOp(op)); !errors.Is(err, ErrBadSignature) {
 						t.Errorf("got %v, want ErrBadSignature", err)
 					}
@@ -204,10 +212,39 @@ func TestID1WeakKeysRejected(t *testing.T) {
 			op.sig[32+i] = byte(carry)
 			carry >>= 8
 		}
+		seen = append(seen, opVector{Name: "S + L", Op: encodeOp(op)})
 		if _, err := Decode(encodeOp(op)); !errors.Is(err, ErrBadSignature) {
 			t.Errorf("got %v, want ErrBadSignature", err)
 		}
 	})
+	slices.SortFunc(seen, func(a, b opVector) int { return strings.Compare(a.Name, b.Name) })
+	checkVectors(t, seen)
+}
+
+// opVector це операція для перевірки SDK (T-ID-2). ID порожній, якщо її слід відхилити.
+type opVector struct {
+	Name string
+	Op   []byte
+	ID   string
+}
+
+var update = flag.Bool("update", false, "перезаписати testdata/ops.json")
+
+func checkVectors(t *testing.T, seen []opVector) {
+	t.Helper()
+	const file = "testdata/ops.json"
+	want, err := json.MarshalIndent(seen, "", " ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want = append(want, '\n'); *update {
+		if err := errors.Join(os.MkdirAll("testdata", 0o755), os.WriteFile(file, want, 0o644)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got, err := os.ReadFile(file); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("%s is out of date, run with -update: %v", file, err)
+	}
 }
 
 // T-OP-6 (OP-1). Кожне правило перевіряємо і під час підписання, і під час
@@ -235,6 +272,7 @@ func TestOP6Limits(t *testing.T) {
 		{"unsorted parents", Body{space, []ID{{2}, {1}}, KindData, nil}, ErrBadParents},
 		{"repeated parent", Body{space, []ID{{1}, {1}}, KindData, nil}, ErrBadParents},
 		{"unknown kind", Body{space, parents(1), "other", nil}, ErrBadKind},
+		{"broken rules payload", Body{space, parents(1), KindRules, []byte("x")}, ErrBadRules},
 		{"broken acl payload", Body{space, parents(1), KindACL, []byte("x")}, ErrBadACL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

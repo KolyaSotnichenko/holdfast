@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
+	"github.com/KolyaSotnichenko/holdfast/internal/link"
 	hnet "github.com/KolyaSotnichenko/holdfast/internal/net"
 	"github.com/KolyaSotnichenko/holdfast/internal/net/p2p"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
@@ -65,7 +66,7 @@ func newSpace(t *testing.T, c *Client, r, w uint64, hosts ...*Host) core.ID {
 		}
 		codes = append(codes, code)
 	}
-	id, err := c.Create(core.Manifest{R: r, W: w}, codes)
+	id, err := c.Create(core.Manifest{R: r, W: w}, nil, codes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +146,7 @@ func TestNET2ForgedDHTRecord(t *testing.T) {
 		found := reader.net.FindHosts(ctx, space)
 		return slices.Contains(found, fake) && len(found) > 1
 	})
-	if _, err := reader.Join(EncodeSpace(space, nil)); err != nil {
+	if _, err := reader.Join(link.EncodeSpace(space, nil)); err != nil {
 		t.Fatal(err)
 	}
 	op := owner.write(t, space, "hello")
@@ -218,7 +219,7 @@ func TestSTORE3ConsentsSurviveRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g, addrs, err := DecodeGrant(code)
+	g, addrs, err := link.DecodeGrant(code)
 	if err != nil || len(addrs) == 0 || g.Host() != h.ID() || g.Quota != 7 {
 		t.Fatalf("bad code: %+v, %v, %v", g, addrs, err)
 	}
@@ -364,23 +365,6 @@ func TestOPS2ControlNeedsToken(t *testing.T) {
 	}
 }
 
-func TestCodesRoundTrip(t *testing.T) {
-	space := core.ID{1, 2}
-	addrs := []string{"/ip4/1.2.3.4/udp/1/quic-v1/p2p/x"}
-	link := EncodeSpace(space, addrs)
-	if id, got, err := DecodeSpace(" " + link + "\n"); err != nil || id != space || !slices.Equal(got, addrs) {
-		t.Errorf("DecodeSpace = %s, %v, %v", id, got, err)
-	}
-	for _, bad := range []string{"", "hfspace1.", "hfspace1.!!", link[:len(link)-3], link + "AAAA", "hfgrant1." + link[9:]} {
-		if _, _, err := DecodeSpace(bad); err == nil {
-			t.Errorf("DecodeSpace accepts %q", bad)
-		}
-	}
-	if _, _, err := DecodeGrant(encodeCode(prefixGrant, []byte("junk"), nil)); err == nil {
-		t.Error("DecodeGrant accepts junk")
-	}
-}
-
 // Пул можна змінити на ходу: дані переходять на новий хост.
 func TestPoolChanges(t *testing.T) {
 	a, b, c := startHost(t, t.TempDir(), nil), startHost(t, t.TempDir(), nil), startHost(t, t.TempDir(), nil)
@@ -405,10 +389,10 @@ func TestPoolChanges(t *testing.T) {
 	if err := owner.DropHost(space, b.ID()); err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.DropHost(space, c.ID()); !errors.Is(err, ErrFewHosts) {
+	if err := owner.DropHost(space, c.ID()); !errors.Is(err, replica.ErrFewHosts) {
 		t.Errorf("empty pool: %v", err)
 	}
-	if _, err := owner.Create(core.Manifest{R: 3, W: 2}, []string{code}); !errors.Is(err, ErrFewHosts) {
+	if _, err := owner.Create(core.Manifest{R: 3, W: 2}, nil, []string{code}); !errors.Is(err, replica.ErrFewHosts) {
 		t.Errorf("one host for W = 2: %v", err)
 	}
 }

@@ -106,6 +106,9 @@ func (g *Graph) mayWrite(s standing) bool {
 // Role повертає роль ключа після всіх операцій графа.
 func (g *Graph) Role(key PublicKey) Role { return g.standingIn(g.allACL(), key).role }
 
+// MayWrite каже, чи може ключ писати дані після всіх операцій графа.
+func (g *Graph) MayWrite(key PublicKey) bool { return g.mayWrite(g.standingIn(g.allACL(), key)) }
+
 // allACL повертає всі acl-операції графа.
 func (g *Graph) allACL() *aclSet {
 	var sets []*aclSet

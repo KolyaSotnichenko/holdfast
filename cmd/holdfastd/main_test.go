@@ -223,7 +223,7 @@ func (h *testHost) graph(t *testing.T, space string) *core.Graph {
 			t.Fatal(err)
 		}
 		if g == nil {
-			g, err = core.NewGraph(op, core.Limits{})
+			g, err = core.NewGraph(op, core.Limits{}, nil)
 		} else {
 			_, err = g.Add(op)
 		}

@@ -12,11 +12,11 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
+	"github.com/KolyaSotnichenko/holdfast/internal/link"
 	"github.com/KolyaSotnichenko/holdfast/internal/store"
 )
 
@@ -122,19 +122,10 @@ func (c *control) serve(conn net.Conn) {
 	}
 }
 
-// ParseKey розбирає ключ або ідентифікатор: 64 символи hex.
-func ParseKey(s string) (key [32]byte, err error) {
-	raw, err := hex.DecodeString(strings.TrimSpace(s))
-	if err != nil || len(raw) != len(key) {
-		return key, fmt.Errorf("node: %q is not a 64-digit hex key", s)
-	}
-	return [32]byte(raw), nil
-}
-
 func (h *Host) handle(req Request) (resp Response, err error) {
 	var key [32]byte
 	if req.Cmd != "status" && req.Cmd != "stop" {
-		if key, err = ParseKey(req.Key); err != nil {
+		if key, err = link.ParseKey(req.Key); err != nil {
 			return resp, err
 		}
 	}

@@ -19,6 +19,7 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
 	"github.com/KolyaSotnichenko/holdfast/internal/net/p2p"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
+	"github.com/KolyaSotnichenko/holdfast/internal/rules"
 	"github.com/KolyaSotnichenko/holdfast/internal/store"
 	"github.com/KolyaSotnichenko/holdfast/internal/sync"
 )
@@ -71,6 +72,7 @@ type base struct {
 	loop  *loop
 	store *store.Bolt
 	net   *p2p.Transport
+	rules *rules.Engine
 
 	running bool
 	closing gosync.Once
@@ -87,6 +89,7 @@ func (b *base) open(key ed25519.PrivateKey) (err error) {
 		b.opts.Logf = func(string, ...any) {}
 	}
 	b.loop = newLoop()
+	b.rules = rules.New()
 	b.failed = make(chan struct{})
 	if b.store, err = store.OpenBolt(filepath.Join(b.opts.Dir, fileData), func(f func()) {
 		// Не чекаємо: цикл сам може чекати на запис (watchClock). Порядок не
@@ -130,6 +133,7 @@ func (b *base) Close() (err error) {
 		if b.store != nil {
 			err = errors.Join(err, b.store.Close())
 		}
+		err = errors.Join(err, b.rules.Close())
 	})
 	return err
 }
@@ -155,7 +159,7 @@ func (b *base) Addrs() []string { return b.net.Addrs() }
 func (b *base) newEnv() sync.Env {
 	b.life++
 	e := env{b, b.life}
-	return sync.Env{Net: e, Clock: e, Store: e, Rand: rand.Reader}
+	return sync.Env{Net: e, Clock: e, Store: e, Rand: rand.Reader, Rules: b.rules}
 }
 
 // env це все, що бачить один запуск логіки.

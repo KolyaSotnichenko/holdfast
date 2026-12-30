@@ -137,7 +137,7 @@ func (s *Space) Restore(raw []byte) error {
 		return err
 	}
 	if s.g == nil {
-		if s.g, err = core.NewGraph(op, core.Limits{}); err != nil {
+		if s.g, err = core.NewGraph(op, core.Limits{}, s.env.Rules); err != nil {
 			return err
 		}
 	} else if res, err := s.g.Add(op); err != nil {
@@ -197,6 +197,12 @@ func (s *Space) claim(from net.NodeID, heads []core.ID) {
 		delete(s.claims, *victim)
 	}
 	s.claims[from] = heads
+}
+
+// Heard повертає голови з останнього повідомлення вузла, якщо ми їх пам'ятаємо.
+func (s *Space) Heard(node net.NodeID) (heads []core.ID, ok bool) {
+	heads, ok = s.claims[node]
+	return heads, ok
 }
 
 // lacks каже, чи оголосив вузол голови, яких ми не маємо.
@@ -306,26 +312,24 @@ func (s *Space) add(from net.NodeID, raw []byte) Outcome {
 	if code := s.h.Room(s, from, len(raw)); code != "" {
 		return Outcome{id, code}
 	}
-	return Outcome{id, s.insert(from, op)}
+	if s.insert(from, op) != nil {
+		return Outcome{id, net.CodeInvalid}
+	}
+	return Outcome{ID: id}
 }
 
 // Append додає власну операцію вузла self.
-func (s *Space) Append(self net.NodeID, op *core.Op) error {
-	if s.insert(self, op) != "" {
-		return core.ErrForbidden
-	}
-	return nil
-}
+func (s *Space) Append(self net.NodeID, op *core.Op) error { return s.insert(self, op) }
 
-func (s *Space) insert(from net.NodeID, op *core.Op) net.Code {
+func (s *Space) insert(from net.NodeID, op *core.Op) error {
 	if s.g == nil {
-		g, err := core.NewGraph(op, core.Limits{})
+		g, err := core.NewGraph(op, core.Limits{}, s.env.Rules)
 		if err != nil {
-			return net.CodeInvalid
+			return err
 		}
 		s.g = g
 		s.keep(from, op)
-		return ""
+		return nil
 	}
 	res, err := s.g.Add(op)
 	for _, id := range res.Accepted {
@@ -339,13 +343,13 @@ func (s *Space) insert(from net.NodeID, op *core.Op) net.Code {
 	}
 	if err != nil {
 		s.h.Rejected(s, op.ID(), from, err)
-		return net.CodeInvalid
+		return err
 	}
 	if res.Status == core.StatusPending && !slices.Contains(s.claims[from], op.ID()) {
 		// Хто надіслав операцію, той має і її предків.
 		s.claim(from, append(slices.Clone(s.claims[from]), op.ID()))
 	}
-	return ""
+	return nil
 }
 
 // keep ставить прийняту операцію в чергу на диск.

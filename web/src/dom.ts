@@ -1,0 +1,56 @@
+// Дрібні помічники для DOM. Чужий текст потрапляє на сторінку лише як текстовий вузол.
+
+type Child = Node | string | undefined | false
+
+export function h<K extends keyof HTMLElementTagNameMap> (
+  tag: K, props: Partial<HTMLElementTagNameMap[K]> = {}, ...children: Child[]
+): HTMLElementTagNameMap[K] {
+  const el = Object.assign(document.createElement(tag), props)
+  el.append(...children.filter(c => c !== undefined && c !== false))
+  return el
+}
+
+const ICONS = {
+  back: 'M15 5l-7 7 7 7',
+  info: 'M12 11v6M12 7.5v.01M3 12a9 9 0 1 0 18 0a9 9 0 1 0-18 0',
+  gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
+  send: 'M12 19V5M6 11l6-6 6 6'
+}
+
+export function iconButton (icon: keyof typeof ICONS, label: string, onclick: () => void): HTMLButtonElement {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+  svg.setAttribute('viewBox', '0 0 24 24')
+  svg.setAttribute('aria-hidden', 'true')
+  const path = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+  path.setAttribute('d', ICONS[icon])
+  svg.append(path)
+  const b = h('button', { className: 'icon', type: 'button', title: label, onclick }, svg)
+  b.setAttribute('aria-label', label)
+  return b
+}
+
+export function toast (text: string): void {
+  document.querySelector('.toast')?.remove()
+  const el = h('div', { className: 'toast' }, text)
+  el.setAttribute('role', 'status')
+  document.body.append(el)
+  setTimeout(() => { el.remove() }, 2500)
+}
+
+export async function copy (text: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(text)
+    toast('Скопійовано')
+  } catch {
+    toast('Не вдалося скопіювати. Виділіть текст і скопіюйте вручну.')
+  }
+}
+
+export async function share (text: string): Promise<void> {
+  if (navigator.share === undefined) { await copy(text); return }
+  try {
+    await navigator.share({ url: text })
+  } catch (err) {
+    if ((err as Error).name !== 'AbortError') await copy(text)
+  }
+}

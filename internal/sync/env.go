@@ -23,6 +23,7 @@ type Env struct {
 	Clock Clock
 	Store store.Store
 	Rand  io.Reader // криптографічно стійкий
+	Rules core.RulesEngine
 }
 
 // Send кодує й надсилає повідомлення.

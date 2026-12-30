@@ -24,6 +24,7 @@ type Config struct {
 	Hold        time.Duration // T_hold
 	HoldMargin  time.Duration // запас перед кінцем обіцянки
 	LeaveGrace  time.Duration // скільки віддавати дані після відмови (HOST-4)
+	BehindAfter time.Duration // скільки терпіти розбіжність голів (LC-3)
 	AuditEvery  time.Duration // T_audit
 	AuditSample int
 	AuditWrong  int // стільки неправильних відповідей роблять хост ненадійним
@@ -44,6 +45,7 @@ var DefaultConfig = Config{
 	Hold:        5 * time.Minute,
 	HoldMargin:  30 * time.Second,
 	LeaveGrace:  24 * time.Hour,
+	BehindAfter: time.Minute,
 	AuditEvery:  time.Hour,
 	AuditSample: 16,
 	AuditWrong:  3,
@@ -86,7 +88,7 @@ type Observer func(Event)
 // (D-29).
 func (c Config) Faster(n time.Duration) Config {
 	for _, d := range []*time.Duration{&c.Sync.PullTimeout, &c.Heartbeat, &c.Suspect, &c.Down, &c.HeadsEvery,
-		&c.Subscribed, &c.Surplus, &c.Hold, &c.HoldMargin, &c.LeaveGrace, &c.AuditEvery, &c.RetryMin, &c.RetryMax} {
+		&c.Subscribed, &c.Surplus, &c.Hold, &c.HoldMargin, &c.LeaveGrace, &c.BehindAfter, &c.AuditEvery, &c.RetryMin, &c.RetryMax} {
 		*d /= n
 	}
 	return c
