@@ -23,6 +23,45 @@ jobs:
       - run: go vet ./...
       - run: go test -race -timeout 25m ./...
 
+  # T-RULE-3: правила й перевірка операцій дають ту саму відповідь на іншому процесорі.
+  arm64:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - run: go test ./internal/rules ./internal/core ./internal/cbor
+
+  # SDK і приймання M3: браузер у режимі телефона зі справжніми хостами.
+  browser:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
+      - run: GOOS=js GOARCH=wasm go vet ./cmd/holdfast-web
+      - run: npm test
+      - run: npm run check
+      - run: npm install --no-save --ignore-scripts playwright@1.63.0 && npx playwright install --with-deps ${{ matrix.engine }}
+      - run: npm run test:e2e
+        env:
+          BROWSER: ${{ matrix.engine }}
+
   nightly:
     if: github.event_name == 'schedule'
     runs-on: ubuntu-latest

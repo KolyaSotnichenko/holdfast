@@ -16,6 +16,7 @@ export const PROTOCOLS = ['/holdfast/sync/1', '/holdfast/store/1', '/holdfast/au
 const PEERS = '/holdfast/peers/1'
 
 const OUTBOX_BYTES = 8 << 20
+const MAX_ASK = 16
 const MAX_ANSWER = 64 << 10
 const DIAL_TIMEOUT = 10_000
 const ASK_TIMEOUT = 3_000
@@ -65,6 +66,7 @@ export class Network {
     for (const p of PROTOCOLS) {
       await net.#node.handle(p, (stream, conn) => { net.#receive(p, stream, conn.remotePeer) })
     }
+    await net.#node.handle(PEERS, (stream, conn) => { net.#answer(stream, conn) })
     net.#node.addEventListener('peer:identify', ({ detail }) => {
       const id = nodeOf(detail.peerId)
       // Незнайомцям місця в книзі не даємо.
@@ -185,6 +187,23 @@ export class Network {
     return [...new Set(answers.flat())]
   }
 
+  /**
+   * Відповідає хосту на запит адрес із книги. Хости одного чату можуть не знати одне про
+   * одного: коди згоди з їхніми адресами бачив лише власник.
+   */
+  #answer (stream: Stream, conn: Connection): void {
+    void (async () => {
+      const nodes = decode(await first(stream, MAX_ANSWER, AbortSignal.timeout(ASK_TIMEOUT)))
+      if (!Array.isArray(nodes) || nodes.length > MAX_ASK) throw new Error('bad request')
+      const local = isLoopback(conn.remoteAddr.toString())
+      stream.send(frame(encode(nodes.map(n => {
+        if (!(n instanceof Uint8Array) || n.length !== 32) throw new Error('bad request')
+        return (this.#book.get(toHex(n)) ?? []).filter(a => local || !isLoopback(a)).map(a => multiaddr(a).bytes)
+      }))))
+      await stream.close()
+    })().catch((err: Error) => { stream.abort(err) })
+  }
+
   #receive (protocol: string, stream: Stream, peer: PeerId): void {
     const from = nodeOf(peer)
     if (from === undefined) { stream.abort(new Error('unsupported key')); return }
@@ -226,6 +245,8 @@ async function first (stream: Stream, limit: number, signal: AbortSignal): Promi
     })
   })
 }
+
+const isLoopback = (a: string): boolean => /^\/(ip4\/127\.|ip6\/::1\/)/.test(a)
 
 const plain = (a: Multiaddr): string => a.toString().replace(/\/p2p\/[^/]+$/, '')
 
