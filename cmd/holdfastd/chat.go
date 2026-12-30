@@ -32,6 +32,9 @@ const chatHelp = `Пишіть повідомлення й натискайте 
 // slowSave це час, після якого чат каже, що запис ще не збережено.
 const slowSave = 10 * time.Second
 
+// slowCopy це час, після якого чат каже, що повних копій бракує.
+const slowCopy = 30 * time.Second
+
 func (a app) chat(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		fmt.Fprint(a.err, usage)
@@ -156,6 +159,8 @@ type session struct {
 	mine     map[core.ID]*own // ще не збережені
 	unsaved  int              // операцій у черзі без W квитанцій, зокрема створення чату
 	degraded bool
+	lacking  time.Time // відколи повних копій менше за R; нуль, якщо вистачає
+	copying  bool      // про брак копій уже сказано
 }
 
 func (s *session) info(format string, args ...any) { fmt.Fprintf(s.out, "· "+format+"\n", args...) }
@@ -307,10 +312,30 @@ func (s *session) refresh() error {
 		if s.degraded = status.Degraded; s.degraded {
 			s.info("Увага: живих хостів менше, ніж потрібно копій. Власник може додати хост: /add-host КОД")
 		} else {
-			s.info("Хостів знову вистачає.")
+			s.info("Живих хостів знову вистачає.")
 		}
 	}
+	s.reportCopies(status)
 	return nil
+}
+
+// reportCopies каже, коли копій менше, ніж потрібно, і коли їх знову вистачає
+// (REP-9a). Про нові простори й короткі затримки мовчить.
+func (s *session) reportCopies(st replica.SpaceStatus) {
+	if st.Copies >= st.Want {
+		if s.copying {
+			s.info("Повних копій знову вистачає: %d.", st.Copies)
+		}
+		s.lacking, s.copying = time.Time{}, false
+		return
+	}
+	if s.lacking.IsZero() {
+		s.lacking = time.Now()
+	}
+	if !s.copying && !st.Degraded && time.Since(s.lacking) > slowCopy {
+		s.copying = true
+		s.info("Повних копій поки %d з %d. Дані копіюються на нові хости, не закривайте чат.", st.Copies, st.Want)
+	}
 }
 
 func shorten(s string) string {

@@ -247,9 +247,9 @@ func (a app) status(_ context.Context, args []string) error {
 	}
 	fmt.Fprintf(a.out, "\nПростори на диску: %d\n", len(s.Spaces))
 	for _, sp := range s.Spaces {
-		state := "копій вистачає"
+		state := fmt.Sprintf("повних копій: %d з %d", sp.Copies, sp.Want)
 		if sp.Degraded {
-			state = "бракує живих хостів"
+			state += ", бракує живих хостів"
 		}
 		fmt.Fprintf(a.out, "  %s\n    операцій: %d, %s, активних хостів: %d, %s\n", sp.Space, sp.Ops,
 			formatSize(uint64(sp.Bytes)), len(sp.Active), state)

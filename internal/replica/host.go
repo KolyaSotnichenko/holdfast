@@ -37,6 +37,7 @@ type held struct {
 	subs      map[net.NodeID]time.Time        // коли востаннє надсилав голови
 	active    []net.NodeID                    // останній відомий активний набір
 	announced time.Time
+	rounds    rounds
 	audited   time.Time
 
 	surplusSince time.Time // нуль, якщо хост не зайвий
@@ -101,7 +102,11 @@ func (h *Host) Status(id core.ID) (SpaceStatus, bool) {
 	if sp == nil || sp.Graph() == nil {
 		return SpaceStatus{}, false
 	}
-	return h.view.spaceStatus(sp.Graph()), true
+	st := h.view.spaceStatus(sp.Graph())
+	if !sp.Syncing() && slices.Contains(h.view.eligible(sp.Graph()), h.self) {
+		st.Copies++
+	}
+	return st, true
 }
 
 // Score повертає оцінку вузла: 0 або менше, якщо він надсилав невалідні операції.
@@ -238,6 +243,7 @@ func (h *Host) handleHeads(from net.NodeID, m *net.Heads) {
 		sp.subs[from] = h.env.Clock.Now()
 	}
 	sp.HandleHeads(from, m)
+	h.view.claimed(from, sp.Space, m.Heads, sp.rounds)
 }
 
 func (h *Host) handleOps(from net.NodeID, m *net.Ops) {
@@ -418,6 +424,7 @@ func (h *Host) review(sp *held) {
 	active := h.view.active(g)
 	if !slices.Equal(active, sp.active) || now.Sub(sp.announced) >= h.cfg.HeadsEvery {
 		sp.active, sp.announced = active, now
+		sp.rounds.next(sp.Len())
 		for _, n := range active {
 			if n != h.self {
 				sp.Announce(n, true, false) // REP-3a, SYNC-4

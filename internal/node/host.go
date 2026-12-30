@@ -246,6 +246,8 @@ type SpaceStatus struct {
 	Bytes    int      `json:"bytes"`
 	Active   []string `json:"active"`
 	Degraded bool     `json:"degraded"`
+	Copies   int      `json:"copies"` // повних копій, відомих цьому хосту (REP-9a)
+	Want     int      `json:"want"`
 }
 
 // Status повертає стан хоста.
@@ -268,7 +270,7 @@ func (h *Host) Status() (HostStatus, error) {
 				continue // genesis ще не прийшов
 			}
 			ss := SpaceStatus{Space: id.String(), Owner: sp.Graph().Manifest().Owner.String(), Ops: sp.Len(),
-				Bytes: sp.Bytes(), Degraded: st.Degraded}
+				Bytes: sp.Bytes(), Degraded: st.Degraded, Copies: st.Copies, Want: st.Want}
 			for _, n := range st.Active {
 				ss.Active = append(ss.Active, n.String())
 			}

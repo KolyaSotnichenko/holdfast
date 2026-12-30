@@ -457,6 +457,83 @@ func TestHOST7FullHostIsReplaced(t *testing.T) {
 	}
 }
 
+// natCluster відтворює пробу через інтернет: один із двох хостів загинув, а новий
+// стоїть за NAT і не бачить того, хто тримає копію. Клієнт бачить обох.
+func natCluster(t *testing.T) (c *Cluster, alive, fresh *Node, ids []core.ID) {
+	c = newTest(t, Options{Hosts: 2, R: 2, W: 2})
+	ids = c.writeAndSave(t, 50)
+	c.Run(2 * time.Minute) // клієнт і хости звірили голови
+	alive, fresh = c.Hosts[0], c.AddHost("fresh")
+	c.Cut(alive, fresh)
+	c.Cut(fresh, alive)
+	c.Wipe(c.Hosts[1])
+	c.Crash(c.Hosts[1])
+	c.Hosts = []*Node{alive, fresh}
+	var grants []*core.Grant
+	for _, h := range c.Hosts {
+		grants = append(grants, c.Consent(h, core.GrantTerms{Space: c.Space}))
+	}
+	if _, err := c.Owner.Client().SetHosts(c.Space, grants); err != nil {
+		t.Fatal(err)
+	}
+	return c, alive, fresh, ids
+}
+
+// T-REP-13 (REP-3c).
+func TestREP13ClientBringsTheCopy(t *testing.T) {
+	c, _, fresh, ids := natCluster(t)
+	c.until(t, 2*time.Minute, "fresh host has every message", func() bool {
+		return !slices.ContainsFunc(ids, func(id core.ID) bool { return !fresh.Disk.Has(c.Space, id) })
+	})
+	c.until(t, time.Minute, "new pool saved", func() bool { return c.AllSaved(c.Owner) })
+}
+
+// T-REP-14 (REP-9a): хостів у пулі знову досить, але копія ще одна.
+func TestREP14LiveHostIsNotACopy(t *testing.T) {
+	c, alive, fresh, _ := natCluster(t)
+	client := func() replica.SpaceStatus { st, _ := c.Owner.Client().Status(c.Space); return st }
+	if st := client(); st.Degraded || st.Copies != 1 || st.Want != 2 {
+		t.Errorf("right after adding the host: %+v, want one copy of two", st)
+	}
+	c.until(t, 2*time.Minute, "client counts the new copy", func() bool { return client().Copies == 2 })
+	if n := c.Check.FullCopies(c.Space); n != 2 {
+		t.Errorf("client counts two copies, but there are %d", n)
+	}
+	// Хост, який не бачить іншого, не має права казати, що копій дві.
+	c.Run(5 * time.Minute)
+	if st, _ := alive.Host().Status(c.Space); st.Copies != 1 {
+		t.Errorf("isolated host counts %d copies", st.Copies)
+	}
+	c.Heal()
+	c.Run(3 * time.Minute)
+	for _, h := range []*Node{alive, fresh} {
+		if st, _ := h.Host().Status(c.Space); st.Copies != 2 {
+			t.Errorf("%s counts %d copies after the network healed", h.Name, st.Copies)
+		}
+	}
+	// Живий хост зі стертим диском перестає рахуватися, доки не відновить копію.
+	// Другого хоста відрізаємо, щоб він не відновив її раніше, ніж це видно клієнту.
+	c.Cut(alive, fresh)
+	c.Cut(fresh, alive)
+	c.Wipe(fresh)
+	c.Start(fresh)
+	c.until(t, 2*time.Minute, "client notices the empty disk", func() bool { return client().Copies == 1 })
+	c.until(t, 2*time.Minute, "client counts the restored copy", func() bool { return client().Copies == 2 })
+}
+
+// Те саме, що T-REP-13, коли клієнт не має чого надсилати: наступний за рангом стає активним сам.
+func TestREP13IdleClientBringsTheCopy(t *testing.T) {
+	c := newTest(t, Options{Hosts: 3, R: 2, W: 2})
+	ids := c.writeAndSave(t, 10)
+	rank := c.Ranked()
+	c.Cut(rank[0], rank[2])
+	c.Cut(rank[2], rank[0])
+	c.Crash(rank[1])
+	c.until(t, 5*time.Minute, "the spare host has every message", func() bool {
+		return !slices.ContainsFunc(ids, func(id core.ID) bool { return !rank[2].Disk.Has(c.Space, id) })
+	})
+}
+
 // Зміна пулу на зовсім інші хости переносить дані (REP-3a, REP-5a).
 func TestPoolCanMoveToNewHosts(t *testing.T) {
 	c := newTest(t, Options{Hosts: 3})
