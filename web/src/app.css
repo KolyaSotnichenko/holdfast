@@ -14,6 +14,7 @@
   font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 * { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
 html, body { height: 100%; }
 body { background: var(--paper); color: var(--ink); overflow-wrap: anywhere; }
 #app { height: 100dvh; max-width: 44rem; margin: auto; display: flex; flex-direction: column; }

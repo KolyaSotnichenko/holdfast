@@ -7,7 +7,8 @@ const root = document.querySelector('#app') as HTMLElement
 const PAGE = 200 // стільки останніх повідомлень показуємо одразу
 
 let client: Holdfast
-let persistent = true
+/** Firefox питає людину, тож відповідь може прийти пізно або ніколи. */
+let persistent: Promise<boolean>
 /** Прибирає поточний екран. */
 let leave = (): void => {}
 
@@ -77,8 +78,12 @@ const page = (title: string, back: (() => void) | undefined, ...sections: Node[]
   h('div', { className: 'page' }, ...sections)
 ]
 
-const storageNotice = (): HTMLElement | false => !persistent && h('p', { className: 'notice' },
-  'Браузер не обіцяє зберігати дані цього сайту. Якщо довго його не відкривати, він може стерти ваш ключ і повідомлення з черги. Додайте сторінку на головний екран або в закладки.')
+function storageNotice (): HTMLElement {
+  const el = h('p', { className: 'notice', hidden: true },
+    'Браузер не обіцяє зберігати дані цього сайту. Якщо довго його не відкривати, він може стерти ваш ключ і повідомлення з черги. Додайте сторінку на головний екран або в закладки.')
+  void persistent.then(yes => { el.hidden = yes })
+  return el
+}
 
 // --- Список чатів ---
 
@@ -90,7 +95,7 @@ function showHome (): void {
   const form = h('form', { className: 'form', onsubmit: e => { e.preventDefault(); void act(open, error, async () => { await join(link.value) }) } },
     h('label', { className: 'field' }, 'Посилання на чат', link), h('div', { className: 'row' }, open), error)
   show(...page('Чати', undefined,
-    ...[storageNotice()].filter(n => n !== false),
+    storageNotice(),
     client.spaces.length === 0
       ? h('p', {}, 'Тут ще порожньо. Відкрийте чат за посиланням, яке вам надіслали, або створіть свій.')
       : list,
@@ -145,7 +150,7 @@ function showCreate (): void {
 function showSettings (): void {
   const name = h('input', { type: 'text', value: settings.name, oninput: () => { settings.name = name.value } })
   show(...page('Налаштування', showHome,
-    ...[storageNotice()].filter(n => n !== false),
+    storageNotice(),
     h('section', {}, h('label', { className: 'field' }, 'Ваше ім\'я', name),
       h('p', { className: 'hint' }, 'Його побачать інші поруч із вашими повідомленнями. Ім\'я може вписати хто завгодно, тому поруч завжди видно початок ключа.')),
     keySection()))
@@ -431,7 +436,7 @@ async function main (): Promise<void> {
         h('button', { className: 'button main', type: 'button', onclick: () => { location.reload() } }, 'Перезавантажити'))
     }
   })
-  persistent = await Holdfast.persist()
+  persistent = Holdfast.persist().catch(() => false)
   addEventListener('hashchange', () => { if (location.hash !== '') void openHash() })
   await openHash()
   if ('serviceWorker' in navigator) await navigator.serviceWorker.register('./sw.js')
