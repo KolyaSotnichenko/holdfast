@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createSocket } from 'node:dgram'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import os from 'node:os'
@@ -47,18 +48,35 @@ function launch (...args) {
   return p
 }
 
+// Порти, з яких система роздає тимчасові, починаються в Linux із 32768. Беремо нижчі: інакше,
+// доки хост вимкнено, його порт може зайняти браузер, і хост не підніметься.
+let nextPort = 20_000 + Math.floor(Math.random() * 10_000)
+async function freePort () {
+  for (let tries = 0; tries < 100; tries++) {
+    const port = nextPort++
+    const socket = createSocket('udp4')
+    const free = await new Promise(resolve => {
+      socket.once('error', () => resolve(false))
+      socket.bind(port, address, () => resolve(true))
+    })
+    socket.close()
+    if (free) return port
+  }
+  throw new Error('no free UDP port')
+}
+
 class Host {
-  constructor (n) { this.dir = path.join(work, `host${n}`); this.listen = [`/ip4/${address}/udp/0/quic-v1`] }
+  constructor (n) { this.dir = path.join(work, `host${n}`) }
 
   async start () {
-    this.proc = launch('run', '--dir', this.dir, ...this.listen.flatMap(l => ['--listen', l]))
-    this.status = await until('host started', 20_000, () => { try { return this.read() } catch { return undefined } })
-    if (this.listen.length > 1) return
-    // Порт запам'ятовуємо: після перезапуску адреса має лишитися тією самою.
-    const udp = this.status.addrs.find(a => a.includes('/quic-v1')).split('/p2p/')[0]
-    this.listen = [udp, udp.replace('/quic-v1', '/webrtc-direct')]
-    await this.kill()
-    await this.start()
+    // Порт сталий: після перезапуску адреса має лишитися тією самою.
+    this.port ??= await freePort()
+    const udp = `/ip4/${address}/udp/${this.port}`
+    this.proc = launch('run', '--dir', this.dir, '--listen', `${udp}/quic-v1`, '--listen', `${udp}/webrtc-direct`)
+    this.status = await until('host started', 20_000, () => {
+      if (this.proc.exitCode !== null) throw new Error(`host exited on start: ${this.proc.text}`)
+      try { return this.read() } catch { return undefined }
+    })
   }
 
   read () { return JSON.parse(execFileSync(daemon, ['status', '--json', '--dir', this.dir], { env, encoding: 'utf8', stdio: 'pipe' })) }
