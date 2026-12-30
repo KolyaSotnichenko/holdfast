@@ -334,7 +334,7 @@ func (s *session) reportCopies(st replica.SpaceStatus) {
 	}
 	if !s.copying && !st.Degraded && time.Since(s.lacking) > slowCopy {
 		s.copying = true
-		s.info("Повних копій на зв'язку: %d з %d. Якщо хост не повернеться, його місце займе запасний. Поки не закривайте чат.", st.Copies, st.Want)
+		s.info("Повних копій на зв'язку: %d з %d. Якщо хост не повернеться, його замінить запасний, а якщо такого немає, власник може додати: /add-host КОД. Поки не закривайте чат.", st.Copies, st.Want)
 	}
 }
 
