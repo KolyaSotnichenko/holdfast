@@ -206,7 +206,7 @@ export class Holdfast {
   #watch (space: string): Watched {
     let w = this.#watched.get(space)
     if (w === undefined) {
-      w = new Watched(async () => await this.#call('view', space))
+      w = new Watched(async () => await this.#call('view', space), () => this.#network!.connected())
       this.#watched.set(space, w)
     }
     return w
@@ -255,12 +255,14 @@ class Watched {
   last: SpaceView | undefined
   readonly #load: () => Promise<string>
   readonly #known = new Map<string, { author: string, payload: Uint8Array }>()
-  #raw = ''
+  readonly #connected: () => string[]
+  #seen = ''
   #running: Promise<void> | undefined
   #again = false
 
-  constructor (load: () => Promise<string>) {
+  constructor (load: () => Promise<string>, connected: () => string[]) {
     this.#load = load
+    this.#connected = connected
   }
 
   async view (): Promise<SpaceView> {
@@ -289,15 +291,18 @@ class Watched {
   }
 
   #take (raw: string): void {
-    if (raw === this.#raw) return
-    this.#raw = raw
+    const connected = this.#connected()
+    const seen = `${connected.join()} ${raw}`
+    if (seen === this.#seen) return
+    this.#seen = seen
     const { unsaved, records, ...rest } = JSON.parse(raw) as RawView
     const queued = new Set(unsaved)
     const entries = records.map((r): Entry => {
       if (r.author !== undefined) this.#known.set(r.id, { author: r.author, payload: fromBase64(r.payload ?? '') })
       return { id: r.id, ...this.#known.get(r.id)!, state: !r.effective ? 'refused' : queued.has(r.id) ? 'queued' : 'saved' }
     })
-    this.last = { ...rest, entries }
+    // Ядро спершу вважає хост живим і лише згодом помічає, що він мовчить.
+    this.last = { ...rest, online: rest.online && rest.hosts.some(h => connected.includes(h.id)), entries }
     for (const f of this.listeners) f(this.last)
   }
 }

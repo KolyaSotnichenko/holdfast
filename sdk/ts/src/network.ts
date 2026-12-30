@@ -91,6 +91,12 @@ export class Network {
     return (this.#book.get(id) ?? []).map(a => `${a}/p2p/${peer}`)
   }
 
+  /** NodeID вузлів, з якими зараз є з'єднання. */
+  connected (): string[] {
+    return this.#node.getConnections().filter(c => c.status === 'open')
+      .map(c => nodeOf(c.remotePeer)).filter(id => id !== undefined).sort()
+  }
+
   /** Забуває про паузи між спробами: мережа щойно з'явилася. */
   resume (): void {
     for (const r of this.#remotes.values()) r.retryAt = r.backoff = 0

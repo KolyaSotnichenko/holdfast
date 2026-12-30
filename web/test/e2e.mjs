@@ -21,6 +21,10 @@ const env = { ...process.env, HOLDFAST_TEST_DAEMON: '1' }
 const children = new Set()
 const started = Date.now()
 
+// Хости слухають на адресі в локальній мережі, як справжні: Firefox не з'єднується через
+// WebRTC з адресою самого комп'ютера.
+const address = Object.values(os.networkInterfaces()).flat().find(i => i.family === 'IPv4' && !i.internal)?.address ?? '127.0.0.1'
+
 const log = text => { console.log(`${((Date.now() - started) / 1000).toFixed(1).padStart(6)} с  ${text}`) }
 const call = (...args) => execFileSync(daemon, args, { env, encoding: 'utf8' }).trim()
 
@@ -44,7 +48,7 @@ function launch (...args) {
 }
 
 class Host {
-  constructor (n) { this.dir = path.join(work, `host${n}`); this.listen = ['/ip4/127.0.0.1/udp/0/quic-v1'] }
+  constructor (n) { this.dir = path.join(work, `host${n}`); this.listen = [`/ip4/${address}/udp/0/quic-v1`] }
 
   async start () {
     this.proc = launch('run', '--dir', this.dir, ...this.listen.flatMap(l => ['--listen', l]))
