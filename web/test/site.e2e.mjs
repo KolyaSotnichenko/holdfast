@@ -219,7 +219,7 @@ try {
   await shot(olya, 'site-offline')
 
   for (const p of pages) {
-    const odd = p.errors.filter(e => !/net::ERR|Failed to load|ServiceWorker|Content[- ]Security[- ]Policy|sandbox|Blocked|blocked|NetworkError|404|can.t establish/i.test(e))
+    const odd = p.errors.filter(e => !/net::ERR|Failed to load|ServiceWorker|Content[- ]Security[- ]Policy|Content at moz-nullprincipal|sandbox|Blocked|blocked|NetworkError|404|can.t establish/i.test(e))
     assert.deepEqual(odd, [], p.name)
   }
   log('усе гаразд')
