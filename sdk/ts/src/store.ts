@@ -1,0 +1,73 @@
+// Кеш, черга й ключі в IndexedDB (LC-7).
+
+const OPS = 'ops' // простір (32 байти) і операція, за порядком запису
+const DONE = 'done' // власні операції, які вже не треба надсилати
+const META = 'meta' // ключі й адресна книга
+
+export class Store {
+  readonly #db: IDBDatabase
+
+  private constructor (db: IDBDatabase) {
+    this.#db = db
+  }
+
+  static async open (name: string): Promise<Store> {
+    const request = indexedDB.open(name, 1)
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore(OPS, { autoIncrement: true })
+      request.result.createObjectStore(DONE)
+      request.result.createObjectStore(META)
+    }
+    return new Store(await wait(request))
+  }
+
+  async load (): Promise<{ records: Uint8Array[], done: Uint8Array[] }> {
+    const tx = this.#db.transaction([OPS, DONE])
+    const [records, done] = await Promise.all([
+      wait<Uint8Array[]>(tx.objectStore(OPS).getAll()),
+      wait<Uint8Array[]>(tx.objectStore(DONE).getAll())
+    ])
+    return { records, done }
+  }
+
+  /** Записує все або нічого й чекає, доки дані опиняться на диску. */
+  async commit (records: Uint8Array[], done: Uint8Array[]): Promise<void> {
+    const tx = this.#db.transaction([OPS, DONE], 'readwrite', { durability: 'strict' })
+    for (const r of records) tx.objectStore(OPS).add(r)
+    for (const id of done) tx.objectStore(DONE).put(id, id as BufferSource)
+    await finished(tx)
+  }
+
+  async get<T> (key: string): Promise<T | undefined> {
+    return await wait<T | undefined>(this.#db.transaction(META).objectStore(META).get(key))
+  }
+
+  async set (key: string, value: unknown): Promise<void> {
+    const tx = this.#db.transaction(META, 'readwrite', { durability: 'strict' })
+    tx.objectStore(META).put(value, key)
+    await finished(tx)
+  }
+
+  /** Повертає ключ із 32 байтів, а якщо його ще немає, створює. */
+  async seed (name: string): Promise<Uint8Array> {
+    const saved = await this.get<Uint8Array>(name)
+    if (saved !== undefined) return saved
+    const fresh = crypto.getRandomValues(new Uint8Array(32))
+    await this.set(name, fresh)
+    return fresh
+  }
+}
+
+async function wait<T> (request: IDBRequest): Promise<T> {
+  return await new Promise((resolve, reject) => {
+    request.onsuccess = () => { resolve(request.result as T) }
+    request.onerror = () => { reject(request.error) }
+  })
+}
+
+async function finished (tx: IDBTransaction): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    tx.oncomplete = () => { resolve() }
+    tx.onabort = () => { reject(tx.error ?? new Error('transaction aborted')) }
+  })
+}

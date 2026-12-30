@@ -4,7 +4,6 @@ package rules
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 
@@ -12,13 +11,6 @@ import (
 	"github.com/tetratelabs/wazero/api"
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
-)
-
-var (
-	// ErrTrap: модуль зупинився, не давши відповіді.
-	ErrTrap = errors.New("rules: module trapped")
-	// ErrVerdict: модуль відхилив операцію.
-	ErrVerdict = errors.New("rules: rejected with code")
 )
 
 // maxCompiled це скільки скомпільованих модулів тримаємо готовими.

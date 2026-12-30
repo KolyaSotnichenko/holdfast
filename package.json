@@ -1,0 +1,19 @@
+{
+  "name": "holdfast",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "workspaces": ["sdk/ts", "web"],
+  "scripts": {
+    "build:core": "node scripts/build-core.mjs",
+    "build": "npm run build:core && node web/build.mjs",
+    "check": "tsc -p tsconfig.json",
+    "test": "npm run build:core && node --test sdk/ts/test/*.test.ts web/test/*.test.ts",
+    "test:e2e": "npm run build && node web/test/e2e.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "0.28.2",
+    "typescript": "7.1.2"
+  }
+}

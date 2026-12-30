@@ -1,3 +1,6 @@
 /bin/
 *.test
 *.out
+/node_modules/
+/sdk/ts/dist/
+/web/dist/

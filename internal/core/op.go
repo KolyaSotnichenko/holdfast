@@ -84,6 +84,14 @@ func (o *Op) Space() ID         { return o.body.Space }
 func (o *Op) Author() PublicKey { return o.author }
 func (o *Op) Kind() Kind        { return o.body.Kind }
 
+// Subject повертає ключ, роль якого змінює acl-операція.
+func (o *Op) Subject() (key PublicKey, ok bool) {
+	if o.acl == nil {
+		return key, false
+	}
+	return o.acl.Key, true
+}
+
 // Parents повертає копію списку батьків.
 func (o *Op) Parents() []ID { return slices.Clone(o.body.Parents) }
 

@@ -43,8 +43,14 @@ const (
 // забракло самому вузлу, і вердикту немає (RULE-4b).
 const ExportOOM = "holdfast.oom"
 
-// ErrModule: модуль не можна взяти за правила (RULE-3a).
-var ErrModule = errors.New("rules: bad module")
+var (
+	// ErrModule: модуль не можна взяти за правила (RULE-3a).
+	ErrModule = errors.New("rules: bad module")
+	// ErrTrap: модуль зупинився, не давши відповіді.
+	ErrTrap = errors.New("rules: module trapped")
+	// ErrVerdict: модуль відхилив операцію.
+	ErrVerdict = errors.New("rules: rejected with code")
+)
 
 const (
 	tI32 = 0x7f

@@ -203,6 +203,36 @@ func (c *Client) Queued(id core.ID) (total, unsaved int) {
 	return len(sp.queue), unsaved
 }
 
+// Unsaved повертає власні операції, які ще не мають W квитанцій.
+func (c *Client) Unsaved(id core.ID) (ids []core.ID) {
+	if sp := c.spaces[id]; sp != nil {
+		for _, w := range sp.queue {
+			if !w.saved {
+				ids = append(ids, w.op.ID())
+			}
+		}
+	}
+	return ids
+}
+
+// Resume кажуть, коли пристрій прокинувся або мережа з'явилася знову. Мовчання хостів
+// за цей час нічого не означає, тому всіх вважаємо живими, як після запуску (REP-2a),
+// і одразу все повторюємо.
+func (c *Client) Resume() {
+	if c.stopped {
+		return
+	}
+	for n := range c.view.seen {
+		c.view.seen[n] = c.env.Clock.Now()
+	}
+	for _, sp := range c.spaces {
+		clear(sp.retries)
+		sp.announced = time.Time{}
+	}
+	c.beat()
+	c.resend()
+}
+
 // Receipts повертає, скільки хостів чинного пулу підтвердили операцію.
 func (c *Client) Receipts(space, op core.ID) (n int) {
 	if sp := c.spaces[space]; sp != nil && sp.Graph() != nil {
@@ -407,13 +437,17 @@ func (c *Client) retry() {
 	if c.stopped {
 		return
 	}
+	c.resend()
+	c.env.Clock.After(c.cfg.RetryMin, c.retry)
+}
+
+func (c *Client) resend() {
 	for _, id := range c.ids() {
 		if sp := c.spaces[id]; sp.Graph() != nil {
 			c.settle(sp) // пул міг змінитися
 			c.push(sp)
 		}
 	}
-	c.env.Clock.After(c.cfg.RetryMin, c.retry)
 }
 
 func (c *Client) peers() []net.NodeID {
@@ -428,11 +462,16 @@ func (c *Client) peers() []net.NodeID {
 
 func (c *Client) watchPools() { c.view.watch(c.peers()) }
 
-// heartbeat перевіряє, які хости живі, звіряє голови й веде аудити.
 func (c *Client) heartbeat() {
 	if c.stopped {
 		return
 	}
+	c.beat()
+	c.env.Clock.After(c.cfg.Heartbeat, c.heartbeat)
+}
+
+// beat перевіряє, які хости живі, звіряє голови й веде аудити.
+func (c *Client) beat() {
 	c.watchPools()
 	for _, n := range c.peers() {
 		c.env.Send(n, &net.Ping{})
@@ -475,7 +514,6 @@ func (c *Client) heartbeat() {
 			}
 		}
 	}
-	c.env.Clock.After(c.cfg.Heartbeat, c.heartbeat)
 }
 
 // clientHandler реалізує sync.Handler.
