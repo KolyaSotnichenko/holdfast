@@ -271,7 +271,10 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 		}
 	case *net.Pull:
 		if sp := c.spaces[m.Space]; sp != nil {
-			sp.HandlePull(from, m)
+			if sp.HandlePull(from, m) && sp.retries[from] != nil {
+				sp.retries[from].at = time.Time{} // REP-3c: тепер хост зможе дати квитанції
+				c.push(sp)
+			}
 		}
 	case *net.Ops:
 		if sp := c.spaces[m.Space]; sp != nil {

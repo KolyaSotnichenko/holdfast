@@ -485,7 +485,8 @@ func TestREP13ClientBringsTheCopy(t *testing.T) {
 	c.until(t, 2*time.Minute, "fresh host has every message", func() bool {
 		return !slices.ContainsFunc(ids, func(id core.ID) bool { return !fresh.Disk.Has(c.Space, id) })
 	})
-	c.until(t, time.Minute, "new pool saved", func() bool { return c.AllSaved(c.Owner) })
+	// Квитанцію хост дає одразу після копії, а не після паузи перед повтором.
+	c.until(t, 2*time.Second, "new pool saved", func() bool { return c.AllSaved(c.Owner) })
 }
 
 // T-REP-14 (REP-9a): хостів у пулі знову досить, але копія ще одна.
@@ -519,6 +520,32 @@ func TestREP14LiveHostIsNotACopy(t *testing.T) {
 	c.Start(fresh)
 	c.until(t, 2*time.Minute, "client notices the empty disk", func() bool { return client().Copies == 1 })
 	c.until(t, 2*time.Minute, "client counts the restored copy", func() bool { return client().Copies == 2 })
+}
+
+// T-REP-15 (REP-9a): копію хоста, який замовк, не рахуємо, не чекаючи T_down.
+func TestREP15SilentHostIsNotACopy(t *testing.T) {
+	c := newTest(t, Options{Hosts: 3})
+	c.writeAndSave(t, 10)
+	c.Run(2 * time.Minute)
+	rank := c.Ranked()
+	copies := func() [2]int {
+		mine, _ := c.Owner.Client().Status(c.Space)
+		theirs, _ := rank[0].Host().Status(c.Space)
+		return [2]int{mine.Copies, theirs.Copies}
+	}
+	if got := copies(); got != [2]int{3, 3} {
+		t.Fatalf("copies %v before the failure, want 3", got)
+	}
+	c.Crash(rank[1])
+	c.Run(c.Conf.Suspect + time.Second)
+	if got := copies(); got != [2]int{2, 2} {
+		t.Errorf("copies %v with a silent host, want 2", got)
+	}
+	c.Start(rank[1])
+	c.Run(time.Minute)
+	if got := copies(); got != [2]int{3, 3} {
+		t.Errorf("copies %v after the host returned, want 3", got)
+	}
 }
 
 // Те саме, що T-REP-13, коли клієнт не має чого надсилати: наступний за рангом стає активним сам.

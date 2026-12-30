@@ -203,7 +203,7 @@ func (v *view) active(g *core.Graph) []net.NodeID {
 type SpaceStatus struct {
 	Active   []net.NodeID
 	Degraded bool // придатних хостів менше за R (REP-9)
-	Copies   int  // придатних хостів із повною копією (REP-9a)
+	Copies   int  // хостів, які відповідають і мають повну копію (REP-9a)
 	Want     int  // R
 }
 
@@ -211,7 +211,7 @@ func (v *view) spaceStatus(g *core.Graph) SpaceStatus {
 	hosts, want := v.eligible(g), int(g.Manifest().R)
 	st := SpaceStatus{Active: v.active(g), Degraded: len(hosts) < want, Want: want}
 	for _, h := range hosts {
-		if v.complete[hostSpace{h, g.Space()}] {
+		if v.status(h) == Alive && v.complete[hostSpace{h, g.Space()}] {
 			st.Copies++
 		}
 	}

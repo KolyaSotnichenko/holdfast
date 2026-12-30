@@ -204,16 +204,19 @@ func (s *Space) lacks(from net.NodeID) bool {
 	return slices.ContainsFunc(s.claims[from], func(id core.ID) bool { return s.g == nil || !s.g.Has(id) })
 }
 
-// HandlePull відповідає сторінкою.
-func (s *Space) HandlePull(from net.NodeID, m *net.Pull) {
+// HandlePull відповідає сторінкою. Каже, чи вона остання.
+func (s *Space) HandlePull(from net.NodeID, m *net.Pull) (last bool) {
 	reply := &net.Ops{Space: s.id, Seq: m.Seq}
+	more := false
 	if s.g != nil {
-		ops, _ := s.g.Page(m.Have, s.cfg.PageBytes)
+		var ops []*core.Op
+		ops, more = s.g.Page(m.Have, s.cfg.PageBytes)
 		for _, op := range ops {
 			reply.Ops = append(reply.Ops, op.Encode())
 		}
 	}
 	s.env.Send(from, reply)
+	return !more
 }
 
 func (s *Space) sendPull(from net.NodeID, tries int) {
