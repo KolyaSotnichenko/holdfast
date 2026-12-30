@@ -383,7 +383,7 @@ func TestSTORE2KillHostDuringWrites(t *testing.T) {
 			select {
 			case <-stop:
 				return
-			case <-time.After(3 * time.Millisecond):
+			case <-time.After(time.Millisecond):
 				if _, err := fmt.Fprintf(owner.in, "запис %d\n", i); err != nil {
 					return
 				}
@@ -392,11 +392,13 @@ func TestSTORE2KillHostDuringWrites(t *testing.T) {
 	})
 	defer wg.Wait()
 	defer close(stop)
+	const kills = 30
 	saved := 0
-	for i := range 20 {
+	for i := range kills {
 		until(t, 60*time.Second, "new writes saved", func() bool { return len(owner.find(reSaved)) > saved })
-		time.Sleep(time.Duration(i*7) * time.Millisecond)
+		time.Sleep(time.Duration(i*5) * time.Millisecond)
 		host.kill()
+		time.Sleep(100 * time.Millisecond) // квитанції, які вже в дорозі, теж рахуються
 		confirmed := owner.find(reSaved)
 		saved = len(confirmed)
 		on := map[string]bool{}
@@ -410,7 +412,7 @@ func TestSTORE2KillHostDuringWrites(t *testing.T) {
 		}
 		host.start(t)
 	}
-	t.Logf("%d writes confirmed over 20 kills", saved)
+	t.Logf("%d writes confirmed over %d kills", saved, kills)
 }
 
 // Запрошений бачить чат, але пише лише з дозволу власника. Після відкликання знову
