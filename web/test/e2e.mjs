@@ -75,14 +75,15 @@ class Relay {
 }
 
 class Host {
-  constructor (n, ip = address, extra = []) { this.dir = path.join(work, `host${n}`); this.listen = [`/ip4/${ip}/udp/0/quic-v1`]; this.extra = extra }
+  constructor (n, ip = address, extra = []) { this.dir = path.join(work, `host${n}`); this.ip = ip; this.listen = [`/ip4/${ip}/udp/0/quic-v1`]; this.extra = extra }
 
   async start () {
     this.proc = launch('run', '--dir', this.dir, ...this.listen.flatMap(l => ['--listen', l]), ...this.extra)
     this.status = await until('host started', 20_000, () => { try { return this.read() } catch { return undefined } })
     if (this.listen.length > 1) return
     // Порт запам'ятовуємо: після перезапуску адреса має лишитися тією самою.
-    const udp = this.status.addrs.find(a => a.includes('/quic-v1')).split('/p2p/')[0]
+    // Оголошену адресу (--announce) не беремо: той порт належить пересилачу.
+    const udp = this.status.addrs.find(a => a.startsWith(`/ip4/${this.ip}/`) && a.includes('/quic-v1')).split('/p2p/')[0]
     this.listen = [udp, udp.replace('/quic-v1', '/webrtc-direct')]
     await this.kill()
     await this.start()
