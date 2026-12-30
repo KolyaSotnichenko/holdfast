@@ -4,7 +4,7 @@
 import { HoldfastError } from './core.ts'
 import { decode as decodeCbor } from './cbor.ts'
 import { toHex } from './hex.ts'
-import { type Book, isBrowserAddress, Network } from './network.ts'
+import { addrBytes, type Book, isBrowserAddress, Network } from './network.ts'
 import type { FromWorker, OpenResult, ToWorker } from './protocol.ts'
 
 export { HoldfastError } from './core.ts'
@@ -25,7 +25,7 @@ export interface Options {
   onFailure?: (reason: string) => void
 }
 
-export type Role = 'admin' | 'writer' | 'reader' | ''
+export type Role = 'admin' | 'writer' | 'reader' | 'guest' | ''
 
 export interface Entry {
   id: string
@@ -53,7 +53,15 @@ export interface SpaceView {
   online: boolean
   /** Код останньої відмови хоста, наприклад QUOTA. */
   refused: string
-  members: Array<{ key: string, role: Role }>
+  /** Роль guest мають ключі запрошень. name людина назвала сама, коли просила доступ. */
+  members: Array<{ key: string, role: Role, name: string }>
+  /**
+   * Чи може людина просити доступ за запрошенням (ACL-11). wait: запрошення ще не дійшло до
+   * хостів. off: його вимкнули.
+   */
+  asking: '' | 'wait' | 'can' | 'sent' | 'declined' | 'off'
+  /** Прохання, які чекають на відповідь. Порожньо, якщо відповідати не вам. */
+  requests: Array<{ key: string, name: string }>
   entries: Entry[]
 }
 
@@ -72,11 +80,18 @@ export interface SiteView {
   copies: number
   want: number
   online: boolean
+  /** Скільки власних операцій ще не збережено на хостах. */
+  unsaved: number
+  /** Код останньої відмови хоста, наприклад QUOTA. */
+  refused: string
 }
 
+/** Файл, який публікують. */
+export interface SiteSource { path: string, type: string, data: Uint8Array }
+
 export interface CreateOptions {
-  /** Коди згоди хостів. */
-  hosts: string[]
+  /** Коди згоди хостів. Без них SDK сам просить місце у знайомих хостів (HOST-7). */
+  hosts?: string[]
   /** Скільки копій тримати (R). */
   copies?: number
   /** Після скількох квитанцій запис збережено (W). */
@@ -92,6 +107,11 @@ type RawView = Omit<SpaceView, 'entries'> & {
   records: Array<{ id: string, author?: string, payload?: string, effective: boolean }>
 }
 
+const MAX_ASKED = 16 // стільки знайомих хостів питаємо про місце
+const MAX_OFFERS = 5 // хостів у новому просторі: 3 копії й запас
+const OFFER_TIMEOUT = 12_000
+const OFFER_REST = 1_500 // стільки чекаємо решту після першої згоди
+
 /** Як часто оновлювати стан хостів, про який ядро не повідомляє. */
 const REFRESH = 2_000
 
@@ -106,6 +126,7 @@ export class Holdfast {
   readonly #calls = new Map<number, { resolve: (v: any) => void, reject: (e: Error) => void }>()
   readonly #watched = new Map<string, Watched>()
   readonly #sites = new Map<string, WatchedSite>()
+  readonly #offers = new Set<(host: string, code: string) => void>()
   #next = 1
   #network?: Network
 
@@ -156,16 +177,44 @@ export class Holdfast {
     this.#network?.resume().then(async () => { await this.#call('resume') }).catch(() => {})
   }
 
+  /**
+   * Просить у знайомих хостів місце для цього користувача й повертає коди згоди (HOST-7).
+   * Кидає no_hosts, якщо жодного хоста ще не знає, і no_space, якщо ніхто не дав.
+   */
+  async offers (): Promise<string[]> {
+    const hosts = this.#network!.known().slice(0, MAX_ASKED)
+    if (hosts.length === 0) throw new HoldfastError('no known hosts', 'no_hosts')
+    const codes: string[] = []
+    const waiting = new Set(hosts)
+    await new Promise<void>((resolve, reject) => {
+      let timer = setTimeout(() => { done() }, OFFER_TIMEOUT)
+      const done = (): void => { clearTimeout(timer); this.#offers.delete(take); resolve() }
+      const take = (host: string, code: string): void => {
+        if (!waiting.delete(host)) return
+        if (code !== '' && codes.push(code) === 1) {
+          clearTimeout(timer)
+          timer = setTimeout(done, OFFER_REST)
+        }
+        if (waiting.size === 0 || codes.length === MAX_OFFERS) done()
+      }
+      this.#offers.add(take)
+      this.#call('askSpace', hosts).catch((err: Error) => { done(); reject(err) })
+    })
+    if (codes.length === 0) throw new HoldfastError('no host gives space', 'no_space')
+    return codes
+  }
+
   /** Створює простір і повертає його id. */
-  async create (o: CreateOptions): Promise<string> {
-    const nodes = await this.#learn(o.hosts)
+  async create (o: CreateOptions = {}): Promise<string> {
+    const hosts = o.hosts ?? await this.offers()
+    const nodes = await this.#learn(hosts)
     const copies = o.copies ?? Math.min(3, nodes)
-    const { space } = await this.#call<{ space: string }>('create', {
+    const space = await this.#call<string>('create', {
       copies,
       receipts: o.receipts ?? Math.min(2, copies),
       open: o.open ?? false,
       module: o.rules ?? new Uint8Array(),
-      hosts: o.hosts
+      hosts
     })
     this.spaces = await this.#call('spaces')
     return space
@@ -173,18 +222,61 @@ export class Holdfast {
 
   /** Відкриває простір за посиланням і повертає його id. */
   async join (invite: string): Promise<string> {
-    const { addrs } = await this.#call<{ addrs: string[] }>('parseInvite', invite)
-    const space = await this.#call<string>('join', invite, this.#addAddrs(addrs))
+    const space = await this.#call<string>('join', invite, await this.meet(invite))
     this.spaces = await this.#call('spaces')
     return space
   }
 
+  /** Запам'ятовує хости з посилання, не відкриваючи самого простору. */
+  async meet (invite: string): Promise<string[]> {
+    const { addrs } = await this.#call<{ addrs: Array<string | Uint8Array> }>('parseInvite', invite)
+    return this.#usable(this.#addAddrs(addrs))
+  }
+
   /** Посилання на простір з адресами його хостів. */
   async invite (space: string): Promise<string> {
-    const { hosts } = await this.#watch(space).view()
-    const active = hosts.filter(h => h.active)
-    const addrs = (active.length > 0 ? active : hosts).map(h => this.#network!.addrsOf(h.id)).filter(a => a.length > 0)
-    return await this.#call('invite', space, addrs)
+    return await this.#call('invite', space, await this.#hostAddrs(space))
+  }
+
+  /**
+   * Запрошення: хто його має, може читати й просити доступ, а власник бачить прохання в
+   * requests (ACL-9). Доступне власникові й адмінам.
+   */
+  async inviteWriter (space: string): Promise<string> {
+    const addrs = (await this.#hostAddrs(space)).map(own => own.filter(isBrowserAddress).map(a => [a, addrBytes(a)]))
+    return await this.#call('inviteWriter', space, addrs.filter(own => own.length > 0))
+  }
+
+  /** Вимикає всі запрошення до простору. Наступне посилання матиме новий ключ. */
+  async closeInvites (space: string): Promise<void> {
+    const { members } = await this.#watch(space).view()
+    for (const m of members) if (m.role === 'guest') await this.setRole(space, m.key, '')
+  }
+
+  /** Просить доступ за запрошенням, з яким відкрили простір (ACL-10). name до 64 байтів. */
+  async ask (space: string, name: string): Promise<void> {
+    await this.#call('ask', space, name)
+  }
+
+  /**
+   * Публікує нову версію сайту в просторі (розділ 19 SPEC). Завершується, коли вона лежить на
+   * пристрої, а скільки ще не дійшло до хостів, каже SiteView.unsaved. false: змін немає.
+   */
+  async publishSite (space: string, files: SiteSource[]): Promise<boolean> {
+    return await this.#call('publish', space, files)
+  }
+
+  /** Адреси хостів простору. Записів сайту, а їх бувають мегабайти, заради цього не читає. */
+  async #hostAddrs (space: string): Promise<string[][]> {
+    const site = this.#sites.get(space)
+    let hosts: string[]
+    if (site !== undefined) hosts = (await site.view()).hosts
+    else {
+      const all = (await this.#watch(space).view()).hosts
+      const active = all.filter(h => h.active)
+      hosts = (active.length > 0 ? active : all).map(h => h.id)
+    }
+    return hosts.map(h => this.#network!.addrsOf(h)).filter(a => a.length > 0)
   }
 
   /** Записує дані. Завершується, коли запис лежить на пристрої, навіть без мережі. */
@@ -236,16 +328,21 @@ export class Holdfast {
 
   /** Читає адреси з кодів згоди. Повертає кількість хостів. */
   async #learn (codes: string[]): Promise<number> {
-    return this.#addAddrs(await this.#call<string[]>('readCodes', codes)).length
+    const { addrs, hosts } = await this.#call<{ addrs: string[], hosts: string[] }>('readCodes', codes)
+    this.#addAddrs(addrs)
+    return this.#usable(hosts).length
   }
 
-  #addAddrs (addrs: string[]): string[] {
-    let nodes: string[]
+  #addAddrs (addrs: Array<string | Uint8Array>): string[] {
     try {
-      nodes = this.#network!.addAddrs(addrs)
+      return this.#network!.addAddrs(addrs)
     } catch (err) {
       throw new HoldfastError((err as Error).message, 'bad_code')
     }
+  }
+
+  /** До кожного з хостів браузер має знати дорогу. */
+  #usable (nodes: string[]): string[] {
     if (nodes.length === 0 || !nodes.every(n => this.#network!.addrsOf(n).some(isBrowserAddress))) {
       throw new HoldfastError('a host has no address for browsers', 'no_browser_address')
     }
@@ -280,6 +377,7 @@ export class Holdfast {
     else if ('waiting' in m) this.#options.onWaiting?.()
     else if ('crashed' in m) this.#fail(m.crashed)
     else if (m.event === 'disk') this.#fail(m.reason)
+    else if (m.event === 'offer') for (const take of [...this.#offers]) take(m.node, m.reason)
     else this.#refresh(m.space)
   }
 
@@ -381,10 +479,10 @@ class WatchedSite extends Watch<SiteView> {
 /** Ідентифікатор простору з посилання. undefined, якщо це не посилання. */
 export function spaceOf (invite: string): string | undefined {
   const [prefix, code] = invite.split('.')
-  if (prefix !== 'hfspace1' || code === undefined) return undefined
+  if ((prefix !== 'hfspace1' && prefix !== 'hfinvite1') || code === undefined) return undefined
   try {
-    const pair = decodeCbor(fromBase64(code.replaceAll('-', '+').replaceAll('_', '/')))
-    const id = Array.isArray(pair) ? pair[0] : undefined
+    const fields = decodeCbor(fromBase64(code.replaceAll('-', '+').replaceAll('_', '/')))
+    const id = Array.isArray(fields) ? fields[0] : undefined
     return id instanceof Uint8Array && id.length === 32 ? toHex(id) : undefined
   } catch {
     return undefined

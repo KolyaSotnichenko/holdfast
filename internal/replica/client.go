@@ -368,6 +368,11 @@ func (c *Client) handleReceipt(from net.NodeID, m *net.Receipt) {
 		t.tries = 0
 	}
 	c.settle(sp)
+	// SYNC-4a: інакше хост нового простору не знав би, що ми підписані, до наступної звірки.
+	drained := !slices.ContainsFunc(sp.queue, func(w *write) bool { return !sp.acks[w.op.ID()][r.Host()] })
+	if drained && !c.view.complete[hostSpace{r.Host(), sp.ID()}] && slices.Contains(c.view.active(sp.Graph()), r.Host()) {
+		sp.Announce(r.Host(), false, false)
+	}
 }
 
 // settle рахує квитанції хостів чинного пулу: після W операцію збережено, після R

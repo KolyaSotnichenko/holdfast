@@ -12,7 +12,7 @@ import { decode, encode } from './cbor.ts'
 import { FrameReader, frame, MAX_FRAME } from './frame.ts'
 import { fromHex, toHex } from './hex.ts'
 
-export const PROTOCOLS = ['/holdfast/sync/1', '/holdfast/store/1', '/holdfast/audit/1', '/holdfast/host/1']
+export const PROTOCOLS = ['/holdfast/sync/1', '/holdfast/store/1', '/holdfast/audit/1', '/holdfast/host/1', '/holdfast/consent/1']
 const PEERS = '/holdfast/peers/1'
 
 const OUTBOX_BYTES = 8 << 20
@@ -79,8 +79,8 @@ export class Network {
 
   async stop (): Promise<void> { await this.#node.stop() }
 
-  /** Додає адреси вигляду /ip4/…/p2p/ID і повертає NodeID вузлів. */
-  addAddrs (list: string[]): string[] {
+  /** Додає адреси вигляду /ip4/…/p2p/ID, рядками чи байтами, і повертає NodeID вузлів. */
+  addAddrs (list: Array<string | Uint8Array>): string[] {
     const nodes = new Map<string, string[]>()
     for (const [id, addr] of list.map(split)) nodes.set(id, [...(nodes.get(id) ?? []), addr])
     for (const [id, addrs] of nodes) this.#remember(id, addrs)
@@ -91,6 +91,13 @@ export class Network {
   addrsOf (id: string): string[] {
     const peer = peerOf(id).toString()
     return (this.#book.get(id) ?? []).map(a => `${a}/p2p/${peer}`)
+  }
+
+  /** Хости, до яких браузер знає дорогу, спершу ті, з якими вже є з'єднання. */
+  known (): string[] {
+    const now = this.connected()
+    const all = [...this.#book].filter(([, addrs]) => addrs.some(isBrowserAddress)).map(([id]) => id)
+    return [...all.filter(id => now.includes(id)), ...all.filter(id => !now.includes(id))]
   }
 
   /** NodeID вузлів, з якими зараз є з'єднання. */
@@ -272,15 +279,17 @@ const isLoopback = (a: string): boolean => /^\/(ip4\/127\.|ip6\/::1\/)/.test(a)
 
 const plain = (a: Multiaddr): string => a.toString().replace(/\/p2p\/[^/]+$/, '')
 
+export const addrBytes = (a: string): Uint8Array => multiaddr(a).bytes
+
 /** Ділить повну адресу на NodeID і решту. */
-function split (full: string): [string, string] {
+function split (full: string | Uint8Array): [string, string] {
   const a = multiaddr(full)
   const last = a.getComponents().at(-1)
-  if (last?.name !== 'p2p' || last.value === undefined) throw new Error(`address needs /p2p/ID: ${full}`)
+  if (last?.name !== 'p2p' || last.value === undefined) throw new Error(`address needs /p2p/ID: ${a.toString()}`)
   // Ключ ed25519 вміщується в сам PeerID: останні 32 байти.
   const raw = multiaddr(`/p2p/${last.value}`).bytes
   const id = toHex(raw.subarray(-32))
-  if (peerOf(id).toString() !== last.value) throw new Error(`not an ed25519 key: ${full}`)
+  if (peerOf(id).toString() !== last.value) throw new Error(`not an ed25519 key: ${a.toString()}`)
   return [id, plain(a)]
 }
 

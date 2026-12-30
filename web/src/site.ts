@@ -68,7 +68,8 @@ class Viewer {
     this.#status.setAttribute('role', 'status')
     this.#renew.onclick = () => { void this.#load() }
     this.#bar = h('header', { className: 'sitebar' }, h('span', { className: 'dot' }), h('b', {}, 'Мережа Holdfast'), this.#status,
-      h('button', { className: 'button small', type: 'button', onclick: () => { void share(location.href) } }, 'Поділитися'), this.#renew)
+      h('button', { className: 'button small', type: 'button', onclick: () => { void share(location.href) } }, 'Поділитися'),
+      h('a', { href: `./#publish:${invite}` }, 'Зробити свій'), this.#renew)
     addEventListener('message', ({ source, data }) => {
       if (source === null || source !== this.#frame?.contentWindow) return
       const m = readFrame(data)

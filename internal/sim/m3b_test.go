@@ -230,3 +230,35 @@ func TestOFFER2LimitPerAddress(t *testing.T) {
 		t.Error("no offer the next day")
 	}
 }
+
+// T-SYNC-4a: перший чужий запис у щойно створеному просторі доходить до власника одразу, а
+// не після чергової звірки голів.
+func TestSYNC4aOwnerOfNewSpaceIsSubscribedAtOnce(t *testing.T) {
+	w := NewWorld(1)
+	host := w.AddHost("host")
+	owner, reader := w.AddClient("owner"), w.AddClient("reader")
+	for _, n := range []*Node{host, owner, reader} {
+		w.Start(n)
+	}
+	w.Run(time.Minute)
+	host.Host().SetOffer(replica.Offer{Quota: 1 << 20, Total: 1 << 20})
+	id, err := owner.Client().CreateSpace(core.Manifest{R: 1, W: 1, Open: true}, nil, offers(t, w, owner, host))
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := w.Now()
+	done := w.RunUntil(20*time.Second, func() bool { st, _ := owner.Client().Status(id); return st.Copies == 1 })
+	reader.Client().Open(id, []net.NodeID{host.ID})
+	done = done && w.RunUntil(20*time.Second, func() bool {
+		sp := reader.Client().Space(id)
+		return sp.Graph() != nil && len(sp.Graph().Pool()) == 1
+	})
+	op, err := reader.Client().Append(id, core.KindData, []byte("привіт"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	done = done && w.RunUntil(20*time.Second, func() bool { return owner.Client().Space(id).Graph().Has(op.ID()) })
+	if took := w.Now() - start; !done || took > 3*time.Second {
+		t.Errorf("the first record of another person took %v", took)
+	}
+}

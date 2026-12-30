@@ -66,7 +66,9 @@ const methods: Record<string, (...args: any[]) => Promise<unknown>> = {
 
   async join (invite: string, hosts: string[]) {
     const { space } = call('join', invite, hosts) as { space: string }
-    joined[space] = { invite, hosts }
+    // Посилання для читання не забирає запрошення, яке вже є: у ньому ключ, щоб просити доступ.
+    const old = joined[space]?.invite ?? ''
+    joined[space] = { invite: invite.startsWith('hfspace1.') && old.startsWith('hfinvite1.') ? old : invite, hosts }
     await store.set('joined', joined)
     return space
   },
@@ -97,7 +99,7 @@ async function fetchCore (url: string): Promise<Response> {
 }
 
 /** Ці методи створюють операції: відповідаємо, коли запис уже на диску. */
-const writes = new Set(['create', 'addHosts', 'dropHost', 'append', 'setRole'])
+const writes = new Set(['create', 'addHosts', 'dropHost', 'append', 'setRole', 'inviteWriter', 'ask', 'publish'])
 
 scope.onmessage = ({ data }) => {
   if ('from' in data) {

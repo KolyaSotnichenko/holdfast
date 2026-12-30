@@ -1,27 +1,19 @@
 // Чат Holdfast у браузері. Застосунок лише показує простір, усе інше робить SDK.
-import { type Entry, Holdfast, HoldfastError, type SpaceView } from 'holdfast-sdk'
+import { type Entry, Holdfast, type SpaceView } from 'holdfast-sdk'
 import { copy, h, iconButton, share, toast } from './dom.ts'
 import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
+import { act, backButton, confirmed, errorLine, explain, onLeave, page, qrImage, root, show } from './screen.ts'
+import { showPublish, showSite, sites } from './sites.ts'
 
 declare const WORKER: string
 declare const CORE: string
 
-const root = document.querySelector('#app') as HTMLElement
 const PAGE = 200 // стільки останніх повідомлень показуємо одразу
 
 let client: Holdfast
 /** Firefox питає людину, тож відповідь може прийти пізно або ніколи. */
 let persistent: Promise<boolean>
-/** Прибирає поточний екран. */
-let leave = (): void => {}
-
-function show (...nodes: Node[]): void {
-  leave()
-  leave = () => {}
-  root.replaceChildren(...nodes)
-}
-
 // --- Локальні налаштування: ім'я й назви чатів. Ключі та записи тримає SDK. ---
 
 const settings = {
@@ -33,47 +25,6 @@ const settings = {
 
 const shortKey = (key: string): string => key.slice(0, 8)
 
-function explain (err: unknown): string {
-  const { code, message } = err as HoldfastError
-  switch (code) {
-    case 'bad_code': return 'Це не схоже на код або посилання Holdfast. Скопіюйте його повністю.'
-    case 'no_browser_address': return 'Хост не приймає браузери. Його власникові треба оновити holdfastd.'
-    case 'forbidden': return 'У вас немає на це права.'
-    case 'rejected': return 'Правила цього чату не приймають таке повідомлення.'
-    case 'too_large': return 'Завелике повідомлення.'
-    case 'few_hosts': return 'Хостів менше, ніж треба копій. Спершу додайте інший хост.'
-    case 'foreign_grant': return 'Цей код згоди видано для іншого чату або іншої людини.'
-    case 'stopped': return 'Чат зупинився. Перезавантажте сторінку.'
-  }
-  return `Не вдалося: ${message}`
-}
-
-/** Виконує дію кнопки й показує помилку в error. */
-async function act (button: HTMLButtonElement, error: HTMLElement, f: () => Promise<void>): Promise<void> {
-  button.disabled = true
-  error.textContent = ''
-  try {
-    await f()
-  } catch (err) {
-    error.textContent = explain(err)
-  } finally {
-    button.disabled = false
-  }
-}
-
-function errorLine (): HTMLElement {
-  const el = h('p', { className: 'error' })
-  el.setAttribute('role', 'alert')
-  return el
-}
-
-const page = (title: string, back: (() => void) | undefined, ...sections: Node[]): Node[] => [
-  h('header', { className: 'bar' }, back !== undefined && iconButton('back', 'Назад', back),
-    h('div', { className: 'title' }, h('h1', {}, title)),
-    back === undefined && iconButton('gear', 'Налаштування', showSettings)),
-  h('div', { className: 'page' }, ...sections)
-]
-
 function storageNotice (): HTMLElement {
   const el = h('p', { className: 'notice', hidden: true },
     'Браузер не обіцяє зберігати дані цього сайту. Якщо довго його не відкривати, він може стерти ваш ключ і повідомлення з черги. Додайте сторінку на головний екран або в закладки.')
@@ -81,37 +32,45 @@ function storageNotice (): HTMLElement {
   return el
 }
 
-// --- Список чатів ---
+// --- Список чатів і сайтів ---
 
 function showHome (): void {
+  const chats = client.spaces.filter(space => sites.title(space) === null)
+  const own = client.spaces.filter(space => sites.title(space) !== null)
   const list = h('ul', { className: 'list' })
-  const link = h('input', { type: 'text', autocomplete: 'off', placeholder: 'hfspace1.…' })
+  const link = h('input', { type: 'text', autocomplete: 'off', placeholder: 'https://…' })
   const error = errorLine()
   const open = h('button', { className: 'button main', type: 'submit' }, 'Відкрити')
   const form = h('form', { className: 'form', onsubmit: e => { e.preventDefault(); void act(open, error, async () => { await join(link.value) }) } },
     h('label', { className: 'field' }, 'Посилання на чат', link), h('div', { className: 'row' }, open), error)
-  show(...page('Чати', undefined,
+  show(...page('Чати', iconButton('gear', 'Налаштування', showSettings),
     storageNotice(),
-    client.spaces.length === 0
+    chats.length === 0
       ? h('p', {}, 'Тут ще порожньо. Відкрийте чат за посиланням, яке вам надіслали, або створіть свій.')
       : list,
     h('section', {}, h('h2', {}, 'Відкрити чат'), form),
-    h('section', {}, h('h2', {}, 'Створити чат'),
-      h('p', { className: 'hint' }, 'Знадобиться код згоди від кожного хоста, який зберігатиме повідомлення.'),
-      h('div', { className: 'row' }, h('button', { className: 'button', type: 'button', onclick: showCreate }, 'Створити чат')))))
-  const stops = client.spaces.map(space => {
+    h('section', {}, h('h2', {}, 'Створити своє'),
+      h('div', { className: 'row' }, h('button', { className: 'button', type: 'button', onclick: showCreate }, 'Створити чат'),
+        h('button', { className: 'button', type: 'button', onclick: () => { showPublish(client, showHome) } }, 'Опублікувати сайт'))),
+    h('section', { hidden: own.length === 0 }, h('h2', {}, 'Мої сайти'), h('ul', { className: 'list' }, ...own.map(space => h('li', {},
+      h('button', { className: 'chat', type: 'button', onclick: () => { showSite(client, showHome, space) } }, h('b', {}, sites.title(space)!))))))))
+  const stops = chats.map(space => {
     const preview = h('span', {}, 'Шукаю хости…')
     list.append(h('li', {}, h('button', { className: 'chat', type: 'button', onclick: () => { showChat(space) } },
       h('b', {}, settings.title(space)), preview)))
     return client.subscribe(space, view => {
       const last = view.entries.findLast(e => e.state !== 'refused')
       const m = last !== undefined ? decodeMessage(last.payload) : undefined
-      preview.textContent = m !== undefined
-        ? `${last!.author === client.user ? 'Ви' : printable(m.name) || shortKey(last!.author)}: ${printable(m.text)}`
-        : view.ready ? 'Повідомлень ще немає' : 'Шукаю хости…'
+      const [asks] = view.requests
+      preview.classList.toggle('asks', asks !== undefined)
+      preview.textContent = asks !== undefined
+        ? `${printable(asks.name)} просить доступ${view.requests.length > 1 ? `, і ще ${view.requests.length - 1}` : ''}`
+        : m !== undefined
+          ? `${last!.author === client.user ? 'Ви' : printable(m.name) || shortKey(last!.author)}: ${printable(m.text)}`
+          : view.ready ? 'Повідомлень ще немає' : 'Шукаю хости…'
     })
   })
-  leave = () => { for (const stop of stops) stop() }
+  onLeave(() => { for (const stop of stops) stop() })
 }
 
 async function join (text: string): Promise<void> {
@@ -128,24 +87,23 @@ function showCreate (): void {
   go.onclick = () => {
     void act(go, error, async () => {
       const hosts = codes.value.split(/\s+/).filter(s => s !== '')
-      if (hosts.length === 0) { error.textContent = 'Вставте хоча б один код згоди.'; return }
-      const space = await client.create({ hosts, open: open.checked })
+      const space = await client.create({ ...(hosts.length > 0 ? { hosts } : {}), open: open.checked })
       if (title.value.trim() !== '') settings.setTitle(space, title.value)
       showChat(space)
     })
   }
-  show(...page('Новий чат', showHome,
+  show(...page('Новий чат', backButton('Назад', showHome),
     h('label', { className: 'field' }, 'Назва, яку бачите лише ви', title),
-    h('section', {}, h('label', { className: 'field' }, 'Коди згоди хостів', codes),
-      h('p', { className: 'hint' }, 'По одному в рядку. Код дає власник хоста, на якому працює holdfastd. З трьома хостами чат переживе падіння одного, а з четвертим ще й сам відновить третю копію.')),
     h('section', {}, h('label', { className: 'check' }, open, 'Писати може кожен, хто має посилання'),
       h('p', { className: 'hint' }, 'Інакше ви дозволяєте писати кожному окремо. Читати зможе кожен, хто має посилання. Повідомлення не зашифровані від власників хостів.')),
+    h('details', {}, h('summary', {}, 'У мене є коди згоди хостів'), h('label', { className: 'field' }, 'Коди згоди хостів', codes),
+      h('p', { className: 'hint' }, 'По одному в рядку. Код дає власник хоста, на якому працює holdfastd. Без кодів застосунок сам попросить місце у хостів, які вже знає.')),
     error, h('div', { className: 'row' }, go)))
 }
 
 function showSettings (): void {
   const name = h('input', { type: 'text', value: settings.name, oninput: () => { settings.name = name.value } })
-  show(...page('Налаштування', showHome,
+  show(...page('Налаштування', backButton('Назад', showHome),
     storageNotice(),
     h('section', {}, h('label', { className: 'field' }, 'Ваше ім\'я', name),
       h('p', { className: 'hint' }, 'Його побачать інші поруч із вашими повідомленнями. Ім\'я може вписати хто завгодно, тому поруч завжди видно початок ключа.')),
@@ -154,7 +112,7 @@ function showSettings (): void {
 
 const keySection = (): HTMLElement => h('section', {}, h('h2', {}, 'Ваш ключ'),
   h('p', { className: 'key' }, client.user),
-  h('p', { className: 'hint' }, 'Надішліть його власникові чату, щоб він дозволив вам писати. Секретна частина ключа лежить лише в цьому браузері, копії немає.'),
+  h('p', { className: 'hint' }, 'За ним вас упізнають у чатах. Секретна частина ключа лежить лише в цьому браузері, копії немає.'),
   h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(client.user) } }, 'Скопіювати ключ')))
 
 // --- Чат ---
@@ -172,7 +130,8 @@ function warnings (v: SpaceView, short: boolean): string[] {
   if (v.behind.length > 0) {
     list.push(`Хост ${v.behind.map(shortKey).join(', ')} понад хвилину показує не всі повідомлення. Він щось приховує або відстав.`)
   }
-  if (v.refused === 'QUOTA') list.push('На хості закінчилося місце для цього чату.')
+  if (v.refused === 'QUOTA' && v.asking === 'sent') list.push('Хост не прийняв прохання: за цим посиланням їх уже забагато. Попросіть нове.')
+  else if (v.refused === 'QUOTA') list.push('На хості закінчилося місце для цього чату.')
   else if (v.refused === 'INVALID') list.push('Хост не прийняв ваше повідомлення.')
   return list
 }
@@ -190,12 +149,14 @@ function showChat (space: string): void {
   const status = h('div', { className: 'status' }, 'Відкриваю…')
   status.setAttribute('role', 'status')
   const notices = h('div', {})
+  const asks = h('div', {})
   const items = h('ol', {})
   const log = h('div', { className: 'log', tabIndex: 0 }, items)
   const foot = h('div', {})
   show(h('header', { className: 'bar' }, iconButton('back', 'До списку чатів', showHome),
     h('div', { className: 'title' }, h('h1', {}, settings.title(space)), status),
-    iconButton('info', 'Про чат', () => { showDetails(space) })), notices, log, foot)
+    iconButton('invite', 'Запросити', () => { showInvite(space, () => { showChat(space) }) }),
+    iconButton('info', 'Про чат', () => { showDetails(space) })), notices, asks, log, foot)
 
   const rows = new Map<string, HTMLElement>()
   let limit = PAGE
@@ -210,8 +171,12 @@ function showChat (space: string): void {
     log.scrollTop = log.scrollHeight - from
   }
 
+  const start = h('li', { className: 'start' }, 'Повідомлень ще немає.',
+    h('button', { className: 'button main', type: 'button', onclick: () => { showInvite(space, () => { showChat(space) }) } }, 'Запросити людей'))
+
   function drawLog (v: SpaceView): void {
     const nodes: Node[] = v.entries.length > limit ? [h('li', { className: 'day' }, older)] : []
+    if (v.ready && v.entries.length === 0 && isAdmin(v)) nodes.push(start)
     let day = ''
     let author = ''
     for (const e of v.entries.slice(-limit)) {
@@ -232,14 +197,27 @@ function showChat (space: string): void {
   }
 
   function drawFoot (v: SpaceView): void {
-    const next = !v.ready ? 'wait' : v.canWrite ? 'write' : 'read'
+    const next = !v.ready ? 'wait' : v.canWrite ? 'write' : `read ${v.asking}`
     if (next === mode) return
     mode = next
     if (next === 'write') foot.replaceChildren(composer(space))
-    else if (next === 'read') {
-      foot.replaceChildren(h('div', { className: 'locked' }, 'Ви можете лише читати. Щоб писати, надішліть власникові чату свій ключ.',
-        h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(client.user) } }, 'Скопіювати мій ключ'))))
-    } else foot.replaceChildren()
+    else foot.replaceChildren(...v.ready ? [newcomer(space, v.asking)] : [])
+  }
+
+  const askError = errorLine()
+  let asked = ''
+  function drawAsks (v: SpaceView): void {
+    const now = JSON.stringify(v.requests)
+    if (now === asked) return
+    asked = now
+    asks.replaceChildren(...v.requests.slice(0, MAX_SHOWN).map(r => {
+      const name = printable(r.name)
+      const yes = h('button', { className: 'button small main', type: 'button' }, 'Дозволити')
+      const no = h('button', { className: 'button small', type: 'button' }, 'Відхилити')
+      yes.onclick = () => { void act(yes, askError, async () => { await client.setRole(space, r.key, 'writer'); toast(`${name}: тепер може писати`) }) }
+      no.onclick = () => { void act(no, askError, async () => { await client.setRole(space, r.key, '') }) }
+      return h('div', { className: 'request' }, h('div', {}, h('b', {}, name), ' ', h('small', {}, shortKey(r.key)), ' просить доступ'), yes, no)
+    }), v.requests.length > MAX_SHOWN && h('p', { className: 'request hint' }, `І ще ${v.requests.length - MAX_SHOWN}. Якщо це чужі, вимкніть посилання: «Запросити», «Вимкнути посилання».`) || '', askError)
   }
 
   let shortSince = 0
@@ -259,12 +237,79 @@ function showChat (space: string): void {
     if (texts.join('\n') !== [...notices.children].map(n => n.textContent).join('\n')) {
       notices.replaceChildren(...texts.map(t => h('p', { className: 'notice' }, t)))
     }
+    drawAsks(v)
     drawFoot(v)
     drawLog(v)
     if (bottom) log.scrollTop = log.scrollHeight
   }
   const stop = client.subscribe(space, draw)
-  leave = () => { stop(); clearTimeout(timer) }
+  onLeave(() => { stop(); clearTimeout(timer) })
+}
+
+const isAdmin = (v: SpaceView): boolean => v.owner === client.user || v.role === 'admin'
+const MAX_SHOWN = 3 // стільки прохань видно одразу
+
+/** Замість поля повідомлення: що може зробити той, кому писати ще не дозволили. */
+function newcomer (space: string, asking: SpaceView['asking']): HTMLElement {
+  const box = (...nodes: Array<Node | string>): HTMLElement => h('div', { className: 'locked' }, ...nodes)
+  switch (asking) {
+    case 'can': {
+      const name = h('input', { type: 'text', value: settings.name, autocomplete: 'name', required: true })
+      const error = errorLine()
+      const go = h('button', { className: 'button main', type: 'submit' }, 'Попросити доступ')
+      return h('form', { className: 'locked', onsubmit: e => {
+        e.preventDefault()
+        void act(go, error, async () => {
+          settings.name = name.value
+          await client.ask(space, settings.name)
+        })
+      } }, h('label', { className: 'field' }, 'Щоб писати тут, назвіться', name), h('div', { className: 'row' }, go), error)
+    }
+    case 'sent': return box('Прохання надіслано. Коли його приймуть, тут з\'явиться поле для повідомлень.')
+    case 'wait': return box('Запрошення ще не дійшло до хостів. Воно спрацює, щойно той, хто вас запросив, буде на зв\'язку.')
+    case 'declined': return box('Ваше прохання відхилили. Читати чат можна й далі.')
+    case 'off': return box('Це запрошення вже вимкнули. Попросіть нове посилання.')
+  }
+  return box('Ви можете лише читати. Щоб писати, попросіть у власника чату запрошення або надішліть йому свій ключ.',
+    h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(client.user) } }, 'Скопіювати мій ключ')))
+}
+
+// --- Запрошення ---
+
+function showInvite (space: string, back: () => void): void {
+  const body = h('section', {}, h('p', {}, 'Готую посилання…'))
+  const error = errorLine()
+  show(...page('Запросити', backButton('Назад', back), body, error))
+  const url = (code: string): string => `${location.origin}${location.pathname}#${code}`
+  const link = (text: string, label: string, ...more: Array<Node | string>): void => {
+    body.replaceChildren(qrImage(text),
+      h('div', { className: 'row' }, h('button', { className: 'button main', type: 'button', onclick: () => { void share(text) } }, label)), ...more)
+  }
+  const hint = (text: string): HTMLElement => h('p', { className: 'hint' }, text)
+  const make = async (v: SpaceView): Promise<void> => {
+    if (v.open || !isAdmin(v)) {
+      link(url(await client.invite(space)), 'Поділитися посиланням',
+        hint(v.open ? 'Хто має посилання, може читати чат і писати в ньому.' : 'Хто має посилання, може читати чат. Запрошувати писати можуть лише власник і адміни.'))
+      return
+    }
+    const off = confirmed('Вимкнути посилання', 'Точно вимкнути?', error, async () => {
+      await client.closeInvites(space)
+      const again = h('button', { className: 'button', type: 'button' }, 'Створити нове')
+      again.onclick = () => { void act(again, error, async () => { await make(v) }) }
+      body.replaceChildren(h('p', {}, 'Посилання вимкнено. Нових прохань за ним не буде. Хто його вже має, може читати чат і далі.'), h('div', { className: 'row' }, again))
+    })
+    const read = h('button', { className: 'button small', type: 'button' }, 'Посилання лише для читання')
+    read.onclick = () => { void act(read, error, async () => { await share(url(await client.invite(space))) }) }
+    link(url(await client.inviteWriter(space)), 'Надіслати запрошення',
+      hint('Людина відкриє посилання або наведе камеру, впише ім\'я й попросить доступ. Ви побачите прохання в чаті й натиснете «Дозволити». Читати чат вона зможе одразу.'),
+      h('div', { className: 'row' }, read, off))
+  }
+  const stop = client.subscribe(space, v => {
+    if (!v.ready) return
+    queueMicrotask(() => { stop() })
+    make(v).catch((err: unknown) => { error.textContent = explain(err) })
+  })
+  onLeave(stop)
 }
 
 function messageRow (e: Entry, m: Message | undefined, first: boolean): HTMLElement {
@@ -326,19 +371,11 @@ function showDetails (space: string): void {
   const body = h('section', {})
   const back = (): void => { showChat(space) }
   const title = h('input', { type: 'text', maxLength: 60, value: settings.title(space), oninput: () => { settings.setTitle(space, title.value) } })
-  const invite = h('button', { className: 'button main', type: 'button' }, 'Поділитися посиланням')
-  const inviteError = errorLine()
-  invite.onclick = () => {
-    void act(invite, inviteError, async () => {
-      await share(`${location.origin}${location.pathname}#${await client.invite(space)}`)
-    })
-  }
-  const manage = h('section', {})
-  show(...page('Про чат', back,
+  const manage = h('details', { hidden: true }, h('summary', {}, 'Додати вручну'))
+  show(...page('Про чат', backButton('Назад', back),
     h('label', { className: 'field' }, 'Назва, яку бачите лише ви', title),
-    h('section', {}, h('div', { className: 'row' }, invite), inviteError,
-      h('p', { className: 'hint' }, 'Хто має посилання, зможе читати чат.')),
-    body, manage, keySection()))
+    h('div', { className: 'row' }, h('button', { className: 'button main', type: 'button', onclick: () => { showInvite(space, () => { showDetails(space) }) } }, 'Запросити людей')),
+    body, manage))
 
   let shown = ''
   const stop = client.subscribe(space, v => {
@@ -346,34 +383,28 @@ function showDetails (space: string): void {
     if (now === shown) return
     shown = now
     const owner = v.owner === client.user
-    const admin = owner || v.role === 'admin'
-    const names = new Map(v.entries.map(e => [e.author, printable(decodeMessage(e.payload)?.name ?? '')]))
+    const admin = isAdmin(v)
+    const members = v.members.filter(m => m.key !== v.owner && m.role !== 'guest')
+    const names = new Map(members.map(m => [m.key, printable(m.name)]))
+    for (const e of v.entries) names.set(e.author, printable(decodeMessage(e.payload)?.name ?? '') || names.get(e.author) || '')
     const person = (key: string): Node[] => [document.createTextNode(names.get(key) || 'Без імені'), h('div', { className: 'hint' }, shortKey(key))]
     const error = errorLine()
-    const confirmed = (label: string, question: string, f: () => Promise<void>): HTMLElement => {
-      const b = h('button', { className: 'button small bad', type: 'button' }, label)
-      b.onclick = () => {
-        // Другий дотик підтверджує.
-        if (b.textContent === label) { b.textContent = question; setTimeout(() => { b.textContent = label }, 4000); return }
-        void act(b, error, f)
-      }
-      return b
-    }
     body.replaceChildren(h('h2', {}, 'Хости'),
       h('p', { className: 'hint' }, `Повідомлення збережено, коли його підтвердили щонайменше ${plural(v.receipts, 'хост', 'хости', 'хостів')}.`),
       h('ul', { className: 'list' }, ...v.hosts.map(host => h('li', { className: 'item' },
         h('div', {}, shortKey(host.id), h('div', { className: 'hint' },
           v.behind.includes(host.id) ? 'показує не все' : host.active ? 'зберігає' : 'запасний або не на зв\'язку')),
-        owner && confirmed('Прибрати', 'Точно прибрати?', async () => { await client.dropHost(space, host.id) })))),
+        owner && confirmed('Прибрати', 'Точно прибрати?', error, async () => { await client.dropHost(space, host.id) })))),
       h('h2', {}, 'Хто може писати'),
       v.open ? h('p', {}, 'Кожен, хто має посилання.') : h('ul', { className: 'list' },
         h('li', { className: 'item' }, h('div', {}, ...person(v.owner)), h('span', { className: 'hint' }, owner ? 'власник, це ви' : 'власник')),
-        ...v.members.filter(m => m.key !== v.owner).map(m => h('li', { className: 'item' },
-          h('div', {}, ...person(m.key)), h('span', { className: 'hint' }, { admin: 'адмін', writer: 'пише', reader: 'читає', '': '' }[m.role]),
-          admin && (owner || m.role !== 'admin') && confirmed('Відкликати', 'Точно відкликати?', async () => { await client.setRole(space, m.key, '') })))),
+        ...members.map(m => h('li', { className: 'item' },
+          h('div', {}, ...person(m.key)), h('span', { className: 'hint' }, { admin: 'адмін', writer: 'пише', reader: 'читає', guest: '', '': '' }[m.role]),
+          admin && (owner || m.role !== 'admin') && confirmed('Відкликати', 'Точно відкликати?', error, async () => { await client.setRole(space, m.key, '') })))),
       error)
 
-    if (!admin || manage.childNodes.length > 0) return
+    if (!admin || !manage.hidden) return
+    manage.hidden = v.open && !owner
     const key = h('input', { type: 'text', autocomplete: 'off', placeholder: '64 символи' })
     const allowError = errorLine()
     const allow = h('button', { className: 'button', type: 'button' }, 'Дозволити писати')
@@ -398,18 +429,27 @@ function showDetails (space: string): void {
     }
     manage.append(h('label', { className: 'field' }, 'Код згоди нового хоста', code), h('div', { className: 'row' }, add), hostError)
   })
-  leave = stop
+  onLeave(stop)
 }
 
 // --- Запуск ---
 
 const splash = (text: string, ...more: Node[]): void => { show(h('div', { className: 'splash' }, h('p', {}, text), ...more)) }
 
+/** Посилання «Зробити свій сайт» у переглядачі. */
+const PUBLISH = 'publish:'
+
 async function openHash (): Promise<void> {
   const invite = location.hash.slice(1)
   history.replaceState(null, '', location.pathname + location.search)
   if (invite === '') { showHome(); return }
   try {
+    if (invite.startsWith(PUBLISH)) {
+      // Людина прийшла з чужого сайту: звідти знаємо хости, які можуть дати місце.
+      await client.meet(invite.slice(PUBLISH.length))
+      showPublish(client, showHome)
+      return
+    }
     await join(invite)
   } catch (err) {
     showHome()

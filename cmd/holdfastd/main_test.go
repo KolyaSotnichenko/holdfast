@@ -303,7 +303,7 @@ func TestNET1Acceptance(t *testing.T) {
 	}
 	holders := func(alive []*testHost) (out []*testHost) {
 		for _, h := range alive {
-			if s := find(h); s != nil && s.Ops == n+2 { // разом із genesis і hosts
+			if s := find(h); s != nil && s.Ops == n+3 { // разом із genesis, hosts і ключем запрошення
 				out = append(out, h)
 			}
 		}

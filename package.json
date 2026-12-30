@@ -10,7 +10,8 @@
     "check": "tsc -p tsconfig.json",
     "test": "npm run build:core && node --test sdk/ts/test/*.test.ts web/test/*.test.ts",
     "test:e2e": "npm run build && node web/test/e2e.mjs",
-    "test:e2e:site": "npm run build && node web/test/site.e2e.mjs"
+    "test:e2e:site": "npm run build && node web/test/site.e2e.mjs",
+    "test:e2e:join": "npm run build && node web/test/join.e2e.mjs"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
