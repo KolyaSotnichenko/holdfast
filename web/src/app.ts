@@ -4,6 +4,9 @@ import { copy, h, iconButton, share, toast } from './dom.ts'
 import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
 
+declare const WORKER: string
+declare const CORE: string
+
 const root = document.querySelector('#app') as HTMLElement
 const PAGE = 200 // стільки останніх повідомлень показуємо одразу
 
@@ -420,8 +423,8 @@ async function main (): Promise<void> {
     return
   }
   client = await Holdfast.start({
-    worker: new Worker('./worker.js'),
-    core: './core.wasm.gz',
+    worker: new Worker(WORKER),
+    core: CORE,
     onWaiting: () => { splash('Чат відкрито в іншій вкладці. Закрийте її, і він продовжиться тут.') },
     onFailure: reason => {
       splash('Чат зупинився. Можливо, на пристрої закінчилося місце. Те, що вже збережено, не зникло.',

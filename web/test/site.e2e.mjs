@@ -3,7 +3,7 @@
 //
 //   npm run test:e2e:site       BROWSER=firefox вибирає рушій, SHOTS=тека зберігає знімки
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createRequire } from 'node:module'
 import path from 'node:path'
@@ -66,6 +66,32 @@ window.tries = tries`,
     mkdirSync(path.dirname(path.join(content, name)), { recursive: true })
     writeFileSync(path.join(content, name), body)
   }
+}
+
+// Воркер старої збірки: простори відкриває, а про сайти нічого не знає.
+const oldWorker = addr => `onmessage = ({ data }) => {
+  if (data.call === undefined) return
+  const known = { open: { nodeSeed: crypto.getRandomValues(new Uint8Array(32)), book: {} }, start: { user: '', spaces: [] }, parseInvite: { addrs: ['${addr}'] }, join: '', spaces: [] }
+  postMessage(data.method in known ? { result: data.call, value: known[data.method] } : { result: data.call, error: 'the core has no ' + data.method, code: 'error' })
+}`
+const oldBuild = addr => ({
+  '': `<!doctype html><meta charset="utf-8"><title>Стара збірка</title><script>navigator.serviceWorker.register('./sw.js')</script>`,
+  'app.css': '',
+  'worker.js': oldWorker(addr),
+  'core.wasm.gz': '',
+  'sw.js': readFileSync(path.join(root, 'web/src/sw.js'), 'utf8').replace('__VERSION__', 'holdfast-old').replace('__FILES__', '["./","app.css","core.wasm.gz","worker.js"]')
+})
+const kinds = { '': 'text/html', css: 'text/css', js: 'text/javascript' }
+/** Сервер зі справжньою збіркою, у якому частину відповідей можна замінити. */
+function replaceable () {
+  const real = serve(path.join(root, 'web/dist')).listeners('request')[0]
+  const s = createServer((req, res) => {
+    const body = s.swap?.(new URL(req.url, 'http://x').pathname.slice(1))
+    if (body === undefined) { real(req, res); return }
+    res.setHeader('content-type', kinds[req.url.split('.').at(-1)] ?? kinds[req.url.slice(1)] ?? 'application/octet-stream')
+    res.end(body)
+  })
+  return s
 }
 
 let failed = false
@@ -167,6 +193,33 @@ try {
     assert.deepEqual(leaks, [], 'сайт перевів рамку на чужу адресу')
     await runaway.close()
   }))
+
+  // T-SITE-8: у браузері лишився кеш старої збірки, яка сайтів не знала.
+  const updatedServer = replaceable()
+  const updatedUrl = `http://localhost:${await listen(updatedServer)}/`
+  const addr = hosts[0].proc.text.match(/\S+webrtc-direct\S+/)[0]
+  updatedServer.swap = name => oldBuild(addr)[name]
+  const returning = await phone('Після старої збірки')
+  await returning.goto(updatedUrl)
+  await returning.evaluate(async () => { await navigator.serviceWorker.ready })
+  updatedServer.swap = undefined
+  await returning.goto(link.replace(url, updatedUrl))
+  await heading(returning, 'Перша версія')
+  await returning.close()
+  log('сайт відкрито з першого разу там, де лежав кеш старої збірки')
+  // Помилку ядра видно, а кнопка повтору відкриває сайт, щойно причина зникла.
+  updatedServer.swap = name => /^worker.*js$/.test(name) ? oldWorker(addr) : undefined
+  const unlucky = await phone('Помилка ядра')
+  await unlucky.goto(link.replace(url, updatedUrl))
+  await unlucky.getByText('Не вдалося відкрити сайт').waitFor({ timeout: 10_000 })
+  await shot(unlucky, 'site-error')
+  updatedServer.swap = undefined
+  await unlucky.evaluate(async () => { for (const r of await navigator.serviceWorker.getRegistrations()) await r.unregister(); for (const n of await caches.keys()) await caches.delete(n) })
+  await unlucky.getByRole('button', { name: 'Спробувати ще раз' }).tap()
+  await heading(unlucky, 'Перша версія')
+  await unlucky.close()
+  updatedServer.close()
+  log('помилку видно, повтор відкриває сайт')
 
   // Хост гине назавжди: kill -9 і порожній диск.
   const victim = hosts.find(h => h.holds())
