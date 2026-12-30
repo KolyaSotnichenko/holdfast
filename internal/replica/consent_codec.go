@@ -12,13 +12,16 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 )
 
-// consentsVersion це версія файлу налаштувань.
-const consentsVersion = 1
-
-// Encode повертає вміст файлу налаштувань: масив із версії та п'яти списків.
+// Encode повертає вміст файлу налаштувань: масив із версії та п'яти списків, а у версії
+// 2 ще межі роздачі місця й список згод, які хост роздав сам. Доки роздачі не вмикали,
+// лишаємо версію 1, щоб файл міг прочитати й старіший holdfastd.
 func (c *Consents) Encode() []byte {
-	b := cbor.AppendHead(nil, cbor.MajorArray, 6)
-	b = cbor.AppendHead(b, cbor.MajorUint, consentsVersion)
+	version, fields := uint64(1), uint64(6)
+	if c.offer != (Offer{}) || len(c.offered) > 0 {
+		version, fields = 2, 9
+	}
+	b := cbor.AppendHead(nil, cbor.MajorArray, fields)
+	b = cbor.AppendHead(b, cbor.MajorUint, version)
 	list := func(n int) { b = cbor.AppendHead(b, cbor.MajorArray, uint64(n)) }
 	list(len(c.grants))
 	for _, g := range c.grants {
@@ -43,6 +46,14 @@ func (c *Consents) Encode() []byte {
 	for _, k := range slices.SortedFunc(maps.Keys(c.banned), func(x, y core.PublicKey) int { return bytes.Compare(x[:], y[:]) }) {
 		b = cbor.AppendBytes(b, k[:])
 	}
+	if version == 1 {
+		return b
+	}
+	b = cbor.AppendHead(cbor.AppendHead(b, cbor.MajorUint, c.offer.Quota), cbor.MajorUint, c.offer.Total)
+	list(len(c.offered))
+	for _, id := range slices.SortedFunc(maps.Keys(c.offered), core.ID.Compare) {
+		b = cbor.AppendBytes(b, id[:])
+	}
 	return b
 }
 
@@ -50,11 +61,9 @@ func (c *Consents) Encode() []byte {
 func DecodeConsents(raw []byte) (*Consents, error) {
 	c := NewConsents()
 	r := cbor.NewReader(raw)
-	if n := r.Head(cbor.MajorArray); r.Err() == nil && n != 6 {
-		r.Malformed("%d fields", n)
-	}
-	if v := r.Head(cbor.MajorUint); r.Err() == nil && v != consentsVersion {
-		r.Malformed("version %d", v)
+	fields, version := r.Head(cbor.MajorArray), r.Head(cbor.MajorUint)
+	if r.Err() == nil && !(version == 1 && fields == 6 || version == 2 && fields == 9) {
+		r.Malformed("version %d with %d fields", version, fields)
 	}
 	list := func(item func()) {
 		for n := r.Head(cbor.MajorArray); n > 0 && r.Err() == nil; n-- {
@@ -93,6 +102,14 @@ func DecodeConsents(raw []byte) (*Consents, error) {
 		r.Fixed(k[:])
 		c.banned[k] = true
 	})
+	if version == 2 {
+		c.offer = Offer{Quota: r.Head(cbor.MajorUint), Total: r.Head(cbor.MajorUint)}
+		list(func() {
+			var id core.ID
+			r.Fixed(id[:])
+			c.offered[id] = true
+		})
+	}
 	if err := r.Done(); err != nil {
 		return nil, fmt.Errorf("replica: bad consents: %w", err)
 	}

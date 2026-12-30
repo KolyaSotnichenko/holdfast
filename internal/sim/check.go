@@ -186,6 +186,13 @@ func (c *Checker) checkDrop(n *Node, e replica.Event) {
 
 // sent бачить кожне надіслане повідомлення.
 func (c *Checker) sent(n *Node, m net.Message) {
+	if offer, ok := m.(*net.Offer); ok && len(offer.Grant) > 0 {
+		// Згода, яку хост дав сам (HOST-7).
+		if g, err := core.DecodeGrant(offer.Grant); err == nil {
+			c.consents[n] = append(c.consents[n], consent{grant: g})
+		}
+		return
+	}
 	rec, ok := m.(*net.Receipt)
 	if !ok || n.Host() == nil {
 		return // зловмисник може брехати скільки завгодно

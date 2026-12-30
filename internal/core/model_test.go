@@ -83,6 +83,8 @@ func (m *model) allowed(op *Op) bool {
 		}
 	}
 	switch op.Kind() {
+	case KindJoin:
+		return m.role(before, op.author) == RoleGuest
 	case KindData:
 		return m.mayWrite(before, m.activeACL(before), op.author)
 	case KindACL:
@@ -91,6 +93,9 @@ func (m *model) allowed(op *Op) bool {
 			return false
 		}
 		if target == RoleAdmin && op.acl.Role == RoleWriter {
+			return false
+		}
+		if op.acl.Role == RoleGuest && target != RoleNone && target != RoleGuest {
 			return false
 		}
 		return author == RoleOwner || author == RoleAdmin && target != RoleAdmin && op.acl.Role != RoleAdmin
@@ -108,7 +113,11 @@ func (m *model) effective(id ID) bool {
 		return active[id]
 	}
 	before := m.ancestors(op)
-	if !m.mayWrite(before, active, op.author) {
+	if op.join != nil {
+		if m.roleOf(before, active, op.author) != RoleGuest {
+			return false
+		}
+	} else if !m.mayWrite(before, active, op.author) {
 		return false
 	}
 	wasAdmin := m.roleOf(before, active, op.author) == RoleAdmin

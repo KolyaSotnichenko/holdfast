@@ -23,6 +23,8 @@ type Consents struct {
 	full    map[fullKey]bool
 	blocked map[core.ID]bool
 	banned  map[core.PublicKey]bool
+	offer   Offer
+	offered map[core.ID]bool // згоди, які хост роздав сам
 }
 
 // fullKey: квоту вичерпано для простору за конкретною згодою. Нова згода починає
@@ -32,7 +34,7 @@ type fullKey struct{ grant, space core.ID }
 // NewConsents повертає налаштування хоста, який ще ні на що не погодився.
 func NewConsents() *Consents {
 	return &Consents{ended: map[core.ID]time.Time{}, leaves: map[core.ID]*core.Leave{}, full: map[fullKey]bool{},
-		blocked: map[core.ID]bool{}, banned: map[core.PublicKey]bool{}}
+		blocked: map[core.ID]bool{}, banned: map[core.PublicKey]bool{}, offered: map[core.ID]bool{}}
 }
 
 func (c *Consents) changed() {

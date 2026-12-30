@@ -26,8 +26,13 @@ type Host struct {
 	view    *view
 	auditor *auditor
 	spaces  map[core.ID]*held
-	score   map[net.NodeID]int // мінус один за кожну невалідну операцію (SYNC-2)
-	stopped bool               // після помилки диска
+	score   map[net.NodeID]int     // мінус один за кожну невалідну операцію (SYNC-2)
+	stopped bool                   // після помилки диска
+	recent  map[string][]time.Time // коли давали згоди новим ключам з цієї адреси (HOST-7b)
+
+	// Origin каже, з якої мережевої адреси прийшов вузол. Порожньо, якщо невідомо: тоді
+	// обмеження на адресу не діє.
+	Origin func(net.NodeID) string
 }
 
 // held це простір, який хост зберігає.
@@ -48,7 +53,7 @@ type held struct {
 // NewHost відновлює хост із диска. Почати роботу має Start.
 func NewHost(key ed25519.PrivateKey, cfg Config, env sync.Env, consents *Consents, obs Observer) (*Host, error) {
 	h := &Host{key: key, self: core.PublicKeyOf(key), cfg: cfg, env: env, consents: consents, obs: obs,
-		spaces: map[core.ID]*held{}, score: map[net.NodeID]int{}}
+		spaces: map[core.ID]*held{}, score: map[net.NodeID]int{}, recent: map[string][]time.Time{}}
 	h.com = sync.NewCommitter(env.Store, func(err error) {
 		h.stopped = true
 		obs(Event{Kind: EventDiskFailed, Err: err})
@@ -198,6 +203,8 @@ func (h *Host) Handle(from net.NodeID, raw []byte) {
 		h.handleOps(from, m)
 	case *net.Challenge:
 		h.handleChallenge(from, m)
+	case *net.Ask:
+		h.handleAsk(from, m)
 	case *net.Proof:
 		h.handleProof(from, m)
 	}
@@ -467,8 +474,8 @@ func (hh *hostHandler) Admit(s *sync.Space, genesis *core.Op) net.Code {
 	return ""
 }
 
-// Room перевіряє згоду й квоти (HOST-6, HOST-6a).
-func (hh *hostHandler) Room(s *sync.Space, from net.NodeID, size int) net.Code {
+// Room перевіряє згоду й квоти (HOST-6, HOST-6a, HOST-6c).
+func (hh *hostHandler) Room(s *sync.Space, from net.NodeID, op *core.Op, size int) net.Code {
 	h := (*Host)(hh)
 	if s.Graph() == nil {
 		return "" // genesis щойно пройшов Admit, а його розмір обмежено форматом
@@ -478,7 +485,8 @@ func (hh *hostHandler) Room(s *sync.Space, from net.NodeID, size int) net.Code {
 	if grant == nil {
 		return net.CodeNoConsent
 	}
-	if m.MaxBytes != 0 && uint64(s.Bytes()+size) > m.MaxBytes &&
+	if over := m.MaxBytes != 0 && uint64(s.Bytes()+size) > m.MaxBytes ||
+		op.Kind() == core.KindJoin && s.Graph().Joins(op.Author()) >= MaxJoins; over &&
 		!slices.Contains(hostsOf(s.Graph().Pool()), from) {
 		return net.CodeQuota
 	}

@@ -87,6 +87,8 @@ type Graph struct {
 	pendingBytes int         // сумарний розмір кодувань
 	waitingFor   map[ID][]ID // невідомий батько і діти, що на нього чекають
 
+	joins map[PublicKey]int // операції join кожного ключа запрошення, разом із буфером
+
 	hostsOps []int    // усі операції hosts
 	pool     []*Grant // чинний пул (HOST-3a)
 
@@ -115,6 +117,7 @@ func NewGraph(genesis *Op, limits Limits, engine RulesEngine) (*Graph, error) {
 		nodes:      []node{{op: genesis, before: none, after: none, rulesAfter: &ruleSet{}}},
 		index:      map[ID]int{genesis.ID(): 0},
 		pending:    map[ID]*waiting{},
+		joins:      map[PublicKey]int{},
 		waitingFor: map[ID][]ID{},
 		rejected:   map[ID]error{},
 	}, nil
@@ -207,6 +210,9 @@ func (g *Graph) wait(op *Op, unknown int, res *Result) {
 	g.pending[id] = &waiting{op: op, missing: unknown}
 	g.pendingQueue = append(g.pendingQueue, id)
 	g.pendingBytes += len(op.raw)
+	if op.join != nil {
+		g.joins[op.author]++
+	}
 	for _, p := range op.body.Parents {
 		if !g.Has(p) {
 			g.waitingFor[p] = append(g.waitingFor[p], id)
@@ -221,6 +227,11 @@ func (g *Graph) unwait(id ID) {
 	i := slices.Index(g.pendingQueue, id)
 	g.pendingQueue = slices.Delete(g.pendingQueue, i, i+1)
 	g.pendingBytes -= len(op.raw)
+	if op.join != nil {
+		if g.joins[op.author]--; g.joins[op.author] == 0 {
+			delete(g.joins, op.author)
+		}
+	}
 	for _, p := range op.body.Parents {
 		children := g.waitingFor[p]
 		if i := slices.Index(children, id); i >= 0 {
@@ -325,6 +336,9 @@ func (g *Graph) insert(op *Op) error {
 	g.index[op.ID()] = self
 	for _, p := range n.parents {
 		g.nodes[p].children = append(g.nodes[p].children, self)
+	}
+	if op.join != nil {
+		g.joins[op.author]++
 	}
 	if op.grants != nil {
 		g.updatePool(self)

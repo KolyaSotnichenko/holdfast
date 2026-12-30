@@ -208,7 +208,7 @@ func TestCanonicalOrder(t *testing.T) {
 // операції під ними, і паралельні зміни прав.
 func randomOps(s *space, rng *rand.Rand, n int) []*Op {
 	keys := []ed25519.PrivateKey{s.owner, testKey(2), testKey(3), testKey(4)}
-	roles := []Role{RoleWriter, RoleWriter, RoleAdmin}
+	roles := []Role{RoleWriter, RoleWriter, RoleAdmin, RoleGuest}
 	ops := []*Op{s.genesis}
 	seen := map[ID]bool{}
 	guide := s.graph() // лише допомагає вибирати батьків
@@ -239,6 +239,10 @@ func randomOps(s *space, rng *rand.Rand, n int) []*Op {
 		}
 		// Частіше беремо власника, щоб більшість історії була валідна.
 		key := keys[max(0, rng.IntN(len(keys)+1)-1)]
+		if rng.IntN(6) == 0 {
+			add(s.join(key, testKey(9), string(rune('a'+len(ops))), parents...))
+			continue
+		}
 		if rng.IntN(2) == 0 {
 			add(s.data(key, string(rune('a'+len(ops))), parents...))
 			continue
@@ -258,7 +262,7 @@ func TestOP5DeliveryOrderDoesNotMatter(t *testing.T) {
 	closed := newSpace(t, nil)
 	open := newSpace(t, func(m *Manifest) { m.Open = true })
 	accepted, rejected, ineffective := 0, 0, 0
-	for seed := range uint64(200) {
+	for seed := range uint64(300) {
 		rng := rand.New(rand.NewPCG(seed, 5))
 		s := closed
 		if seed%4 == 3 {

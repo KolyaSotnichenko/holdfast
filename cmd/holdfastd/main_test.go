@@ -472,6 +472,39 @@ func TestChatPermissions(t *testing.T) {
 	}
 }
 
+// ACL-9…ACL-11: гість просить доступ за запрошенням, власник бачить ім'я й дозволяє.
+func TestChatInvite(t *testing.T) {
+	t.Parallel()
+	hosts := []*testHost{startHost(t), startHost(t)}
+	owner, _, _ := createChat(t, hosts, "--copies", "2")
+	owner.invite(t)
+	invite := regexp.MustCompile(`Запрошення: (hfinvite1\.\S+)`)
+	until(t, 30*time.Second, "invite", func() bool { return len(owner.find(invite)) == 1 })
+	guest := launch(t, "chat", "join", "--dir", t.TempDir(), "--name", "Гість", owner.find(invite)[0])
+	asks := regexp.MustCompile(`^· Гість·[0-9a-f]{8} просить доступ\. Дозволити: /allow ([0-9a-f]{64})`)
+	until(t, 60*time.Second, "request", func() bool { return len(owner.find(asks)) == 1 })
+	owner.say(t, "/allow "+owner.find(asks)[0])
+	until(t, 60*time.Second, "guest may write", func() bool {
+		guest.say(t, "дякую")
+		time.Sleep(200 * time.Millisecond)
+		return slices.Contains(owner.find(reText), "дякую")
+	})
+}
+
+// HOST-7: команда offer вмикає й вимикає роздачу місця.
+func TestOfferCommand(t *testing.T) {
+	t.Parallel()
+	h := startHost(t)
+	call(t, "offer", "--dir", h.dir, "--quota", "1MiB", "--total", "10MiB")
+	if s := call(t, "status", "--dir", h.dir); !strings.Contains(s, "Роздаю місце: до 1.0 MiB людині, обіцяно 0 B з 10.0 MiB, людей: 0") {
+		t.Errorf("status:\n%s", s)
+	}
+	call(t, "offer", "--dir", h.dir, "--off")
+	if s := call(t, "status", "--dir", h.dir); strings.Contains(s, "Роздаю") {
+		t.Errorf("status:\n%s", s)
+	}
+}
+
 // files повертає всі файли й посилання під теками.
 func files(t *testing.T, roots ...string) (out []string) {
 	t.Helper()

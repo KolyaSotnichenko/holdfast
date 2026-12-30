@@ -149,8 +149,20 @@ func (c *Client) DropHost(space core.ID, host net.NodeID) error {
 	return c.Do(func(r *replica.Client) error { return r.DropHost(space, host) })
 }
 
-// Join відкриває простір за посиланням.
+// Join відкриває простір за посиланням або запрошенням. Щоб за запрошенням попросити
+// доступ, є Ask.
 func (c *Client) Join(invite string) (core.ID, error) {
+	if link.IsInvite(invite) {
+		i, err := link.DecodeInvite(invite)
+		if err != nil {
+			return core.ID{}, err
+		}
+		hosts, err := c.net.AddInviteAddrs(i.Addrs)
+		if err != nil {
+			return core.ID{}, err
+		}
+		return i.Space, c.Do(func(r *replica.Client) error { r.Open(i.Space, hosts); return nil })
+	}
 	id, addrs, err := link.DecodeSpace(invite)
 	if err != nil {
 		return id, err
@@ -160,6 +172,36 @@ func (c *Client) Join(invite string) (core.ID, error) {
 		return id, err
 	}
 	return id, c.Do(func(r *replica.Client) error { r.Open(id, hosts); return nil })
+}
+
+// Ask просить доступ за запрошенням (ACL-10). Простір має бути вже завантажено.
+func (c *Client) Ask(invite, name string) error {
+	i, err := link.DecodeInvite(invite)
+	if err != nil {
+		return err
+	}
+	return c.Do(func(r *replica.Client) error { return r.Ask(i.Space, ed25519.NewKeyFromSeed(i.Seed[:]), name) })
+}
+
+// Invite повертає запрошення, за яким люди можуть просити доступ (OPS-5a).
+func (c *Client) Invite(space core.ID) (string, error) {
+	i := link.Invite{Space: space}
+	var active []net.NodeID
+	err := c.Do(func(r *replica.Client) error {
+		key, err := r.Invite(space)
+		if err != nil {
+			return err
+		}
+		i.Seed = [32]byte(key.Seed())
+		st, _ := r.Status(space)
+		active = st.Active
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	i.Addrs = c.net.InviteAddrs(active)
+	return i.Encode(), nil
 }
 
 // Link повертає посилання на простір з адресами активних хостів.

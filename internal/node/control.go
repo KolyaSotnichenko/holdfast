@@ -17,6 +17,7 @@ import (
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 	"github.com/KolyaSotnichenko/holdfast/internal/link"
+	"github.com/KolyaSotnichenko/holdfast/internal/replica"
 	"github.com/KolyaSotnichenko/holdfast/internal/store"
 )
 
@@ -36,12 +37,13 @@ const (
 // Request це команда до запущеного хоста.
 type Request struct {
 	Token string `json:"token"`
-	Cmd   string `json:"cmd"` // status, allow, leave, block, unblock, stop
+	Cmd   string `json:"cmd"` // status, allow, offer, leave, block, unblock, stop
 
 	Key     string `json:"key,omitempty"`   // простір, власник або згода у hex
 	Owner   bool   `json:"owner,omitempty"` // Key це ключ власника
 	Quota   uint64 `json:"quota,omitempty"`
 	Expires uint64 `json:"expires,omitempty"`
+	Total   uint64 `json:"total,omitempty"` // offer: скільки роздати всім разом
 }
 
 // Response це відповідь.
@@ -124,7 +126,7 @@ func (c *control) serve(conn net.Conn) {
 
 func (h *Host) handle(req Request) (resp Response, err error) {
 	var key [32]byte
-	if req.Cmd != "status" && req.Cmd != "stop" {
+	if req.Cmd != "status" && req.Cmd != "stop" && req.Cmd != "offer" {
 		if key, err = link.ParseKey(req.Key); err != nil {
 			return resp, err
 		}
@@ -142,6 +144,8 @@ func (h *Host) handle(req Request) (resp Response, err error) {
 			terms.Space = key
 		}
 		resp.Code, err = h.Allow(terms)
+	case "offer":
+		err = h.SetOffer(replica.Offer{Quota: req.Quota, Total: req.Total})
 	case "leave":
 		err = h.Leave(key)
 	case "block":

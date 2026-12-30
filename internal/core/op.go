@@ -52,6 +52,7 @@ const (
 	KindACL     Kind = "acl"
 	KindHosts   Kind = "hosts"
 	KindRules   Kind = "rules"
+	KindJoin    Kind = "join"
 )
 
 // Body це частина операції, яку обирає автор.
@@ -73,10 +74,11 @@ type Op struct {
 	raw []byte
 	id  ID
 
-	manifest *Manifest   // є, коли kind дорівнює genesis
-	acl      *ACLChange  // є, коли kind дорівнює acl
-	grants   []*Grant    // є, коли kind дорівнює hosts
-	rules    *ruleModule // є, коли kind дорівнює rules
+	manifest *Manifest    // є, коли kind дорівнює genesis
+	acl      *ACLChange   // є, коли kind дорівнює acl
+	grants   []*Grant     // є, коли kind дорівнює hosts
+	rules    *ruleModule  // є, коли kind дорівнює rules
+	join     *JoinRequest // є, коли kind дорівнює join
 }
 
 func (o *Op) ID() ID            { return o.id }
@@ -90,6 +92,14 @@ func (o *Op) Subject() (key PublicKey, ok bool) {
 		return key, false
 	}
 	return o.acl.Key, true
+}
+
+// Join повертає прохання про доступ, якщо це операція join.
+func (o *Op) Join() (r JoinRequest, ok bool) {
+	if o.join == nil {
+		return r, false
+	}
+	return *o.join, true
 }
 
 // Parents повертає копію списку батьків.
@@ -177,6 +187,12 @@ func (o *Op) check() error {
 			return err
 		}
 		o.rules = rules
+	case KindJoin:
+		join, err := decodeJoin(b.Payload)
+		if err != nil {
+			return err
+		}
+		o.join = join
 	case KindData:
 	default:
 		return fmt.Errorf("%w: %q", ErrBadKind, b.Kind)

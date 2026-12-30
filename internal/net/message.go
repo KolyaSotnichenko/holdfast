@@ -99,6 +99,12 @@ type Proof struct {
 	Promise bool
 }
 
+// Ask просить місце для просторів власника Owner (HOST-7a).
+type Ask struct{ Owner core.PublicKey }
+
+// Offer відповідає на Ask підписаною згодою. Порожній Grant означає відмову.
+type Offer struct{ Grant []byte }
+
 func (*Ping) Protocol() Protocol      { return ProtoHost }
 func (*Pong) Protocol() Protocol      { return ProtoHost }
 func (*Heads) Protocol() Protocol     { return ProtoSync }
@@ -108,6 +114,8 @@ func (*Receipt) Protocol() Protocol   { return ProtoStore }
 func (*Refuse) Protocol() Protocol    { return ProtoStore }
 func (*Challenge) Protocol() Protocol { return ProtoAudit }
 func (*Proof) Protocol() Protocol     { return ProtoAudit }
+func (*Ask) Protocol() Protocol       { return ProtoConsent }
+func (*Offer) Protocol() Protocol     { return ProtoConsent }
 
 func (*Ping) Name() string      { return "ping" }
 func (*Pong) Name() string      { return "pong" }
@@ -117,6 +125,8 @@ func (*Receipt) Name() string   { return "receipt" }
 func (*Refuse) Name() string    { return "refuse" }
 func (*Challenge) Name() string { return "challenge" }
 func (*Proof) Name() string     { return "proof" }
+func (*Ask) Name() string       { return "ask" }
+func (*Offer) Name() string     { return "offer" }
 
 func (m *Ops) Name() string {
 	switch {
@@ -138,6 +148,8 @@ func (*Receipt) tag() uint64   { return 6 }
 func (*Refuse) tag() uint64    { return 7 }
 func (*Challenge) tag() uint64 { return 8 }
 func (*Proof) tag() uint64     { return 9 }
+func (*Ask) tag() uint64       { return 10 }
+func (*Offer) tag() uint64     { return 11 }
 
 func (m *Ping) code(c *codec) { m.State.code(c) }
 func (m *Pong) code(c *codec) { m.State.code(c) }
@@ -189,6 +201,9 @@ func (m *Proof) code(c *codec) {
 	c.bool(&m.Promise)
 }
 
+func (m *Ask) code(c *codec)   { c.fixed(m.Owner[:]) }
+func (m *Offer) code(c *codec) { c.blob(&m.Grant) }
+
 // Encode кодує повідомлення: тип, а за ним поля в сталому порядку.
 func Encode(m Message) []byte {
 	c := codec{out: cbor.AppendHead(nil, cbor.MajorUint, m.tag())}
@@ -219,6 +234,10 @@ func Decode(raw []byte) (Message, error) {
 		m = new(Challenge)
 	case 9:
 		m = new(Proof)
+	case 10:
+		m = new(Ask)
+	case 11:
+		m = new(Offer)
 	default:
 		return nil, fmt.Errorf("%w: type %d", ErrMessage, tag)
 	}
@@ -244,6 +263,8 @@ func ProtocolOf(raw []byte) Protocol {
 		return ProtoStore
 	case tag == 8 || tag == 9:
 		return ProtoAudit
+	case tag == 10 || tag == 11:
+		return ProtoConsent
 	}
 	return ""
 }

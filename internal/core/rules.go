@@ -135,13 +135,17 @@ func (g *Graph) applyRules(op *Op, before *ruleSet, author standing) error {
 	return nil
 }
 
-var ruleKinds = []Kind{KindGenesis, KindData, KindACL, KindHosts, KindRules}
+var ruleKinds = []Kind{KindGenesis, KindData, KindACL, KindHosts, KindRules, KindJoin}
+
+// ruleRoles це номери ролей у вході модуля. Вони не змінюються, тому нові ролі йдуть
+// наприкінці, а не за старшинством.
+var ruleRoles = []Role{RoleNone, RoleReader, RoleWriter, RoleAdmin, RoleOwner, RoleGuest}
 
 // ruleInput кодує вхід модуля (RULE-2a). Батьки op уже в графі.
 func (g *Graph) ruleInput(op *Op, role Role) []byte {
 	u32 := binary.LittleEndian.AppendUint32
 	b := u32(nil, 1)
-	b = u32(b, uint32(role.rank()))
+	b = u32(b, uint32(slices.Index(ruleRoles, role)))
 	b = append(b, op.author[:]...)
 	b = append(b, op.id[:]...)
 	b = u32(b, uint32(len(op.body.Parents)))

@@ -32,7 +32,7 @@ type Handler interface {
 	// Admit каже, чи можна зберігати простір із таким genesis.
 	Admit(s *Space, genesis *core.Op) net.Code
 	// Room каже, чи є місце ще на size байтів від from.
-	Room(s *Space, from net.NodeID, size int) net.Code
+	Room(s *Space, from net.NodeID, op *core.Op, size int) net.Code
 	// Accepted: операція щойно потрапила до графа, але ще не на диск.
 	Accepted(s *Space, op *core.Op, from net.NodeID)
 	// Rejected: операція ніколи не стане валідною або її викинуто з буфера.
@@ -309,7 +309,7 @@ func (s *Space) add(from net.NodeID, raw []byte) Outcome {
 			return Outcome{id, code}
 		}
 	}
-	if code := s.h.Room(s, from, len(raw)); code != "" {
+	if code := s.h.Room(s, from, op, len(raw)); code != "" {
 		return Outcome{id, code}
 	}
 	if s.insert(from, op) != nil {

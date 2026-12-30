@@ -26,6 +26,8 @@ type Client struct {
 	cfg    Config
 	env    sync.Env
 	obs    Observer
+	// OnOffer отримує відповідь на AskSpace. nil замість згоди означає відмову.
+	OnOffer func(host net.NodeID, g *core.Grant)
 
 	com     *sync.Committer
 	view    *view
@@ -88,7 +90,7 @@ func NewClient(node, author ed25519.PrivateKey, cfg Config, env sync.Env, obs Ob
 		if err := sp.Restore(r.Raw); err != nil {
 			return nil, err
 		}
-		if op := sp.Graph().Get(r.ID); op.Author() == core.PublicKeyOf(author) && !finished[r.ID] {
+		if op := sp.Graph().Get(r.ID); c.mine(op) && !finished[r.ID] {
 			w := newWrite(op)
 			w.local = true
 			sp.queue = append(sp.queue, w)
@@ -155,8 +157,12 @@ func (c *Client) Append(id core.ID, kind core.Kind, payload []byte) (*core.Op, e
 	if sp == nil || sp.Graph() == nil {
 		return nil, ErrUnknownSpace
 	}
+	return c.appendBy(c.author, sp, kind, payload)
+}
+
+func (c *Client) appendBy(author ed25519.PrivateKey, sp *opened, kind core.Kind, payload []byte) (*core.Op, error) {
 	heads := sp.Heads()
-	op, err := core.Sign(c.author, core.Body{Space: id, Parents: heads[:min(len(heads), core.MaxParents)],
+	op, err := core.Sign(author, core.Body{Space: sp.ID(), Parents: heads[:min(len(heads), core.MaxParents)],
 		Kind: kind, Payload: payload})
 	if err != nil {
 		return nil, err
@@ -336,6 +342,8 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 				}
 			}
 		}
+	case *net.Offer:
+		c.handleOffer(from, m)
 	case *net.Proof:
 		if sp := c.spaces[m.Space]; sp != nil && sp.Graph() != nil {
 			c.auditor.proof(from, sp.Graph(), m)
@@ -537,8 +545,8 @@ func (c *Client) beat() {
 // clientHandler реалізує sync.Handler.
 type clientHandler Client
 
-func (*clientHandler) Admit(*sync.Space, *core.Op) net.Code       { return "" }
-func (*clientHandler) Room(*sync.Space, net.NodeID, int) net.Code { return "" }
+func (*clientHandler) Admit(*sync.Space, *core.Op) net.Code                 { return "" }
+func (*clientHandler) Room(*sync.Space, net.NodeID, *core.Op, int) net.Code { return "" }
 func (ch *clientHandler) Accepted(s *sync.Space, op *core.Op, from net.NodeID) {
 	ch.obs(Event{Kind: EventAccepted, Space: s.ID(), Op: op.ID(), Node: from})
 }
