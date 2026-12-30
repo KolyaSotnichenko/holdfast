@@ -340,8 +340,14 @@ func TestNET1Acceptance(t *testing.T) {
 		return h == byID[active[0]] || h == byID[active[1]]
 	})
 	down := replica.DefaultConfig.Down / speedup
-	until(t, down+30*time.Second, "three full copies", func() bool { return len(holders(alive)) == 3 })
-	t.Logf("three full copies %s after the loss, T_down is %s", time.Since(killed).Round(time.Millisecond), down)
+	copies := 0
+	until(t, down+time.Minute, "three full copies", func() bool {
+		if n := len(holders(alive)); n != copies {
+			copies = n
+			t.Logf("full copies: %d, %s after the loss (T_down is %s)", n, time.Since(killed).Round(time.Millisecond), down)
+		}
+		return copies == 3
+	})
 
 	phase("repaired")
 

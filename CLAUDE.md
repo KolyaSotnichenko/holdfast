@@ -53,7 +53,9 @@ internal/core/     операції, граф, права, порядок (чи�
 internal/store/    збереження на диск
 internal/replica/  вибір хостів, ремонт, квитанції
 internal/sync/     синхронізація
-internal/net/      Transport: libp2p та симульований
+internal/net/      повідомлення й інтерфейс Transport, libp2p у net/p2p
+internal/node/     справжній вузол: логіка разом із диском, мережею й годинником
+internal/chat/     формат повідомлень чату
 internal/sim/      детермінований симулятор
 internal/api/      локальний API
 sdk/ts/            SDK (з етапу M3)
