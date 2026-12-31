@@ -51,16 +51,24 @@ try {
     return key
   }
 
+  // Щойно завантажений емулятор ще міняє теми системи й через це раз перестворює вікно.
+  sh(`am start -W -n ${PKG}/.MainActivity`)
+  await new Promise(resolve => setTimeout(resolve, 20_000))
+  stop()
+
   // Посилання на сайт відкривають прямо в застосунку, а сайт пробує вилізти з рамки.
   await start(`-a android.intent.action.VIEW -d ${quote(`holdfast://site#${code}`)} ${PKG}`)
   const frame = page.frameLocator('iframe')
-  await frame.getByText('Чужий сайт').waitFor()
-  log('сайт відкрито за посиланням')
-  for (const line of DENIED) await frame.getByText(line, { exact: true }).waitFor()
+  // Playwright читає рамку так, ніби людина на неї натиснула, а після натискання сайту можна
+  // відкрити браузер. Тому, доки він пробує вилізти, до рамки не торкаємося.
+  await page.locator('iframe').waitFor()
+  await new Promise(resolve => setTimeout(resolve, 15_000))
+  const resumed = sh('dumpsys activity activities | grep -i resumedactivity')
+  for (const line of ['Чужий сайт', ...DENIED]) await frame.getByText(line, { exact: true }).waitFor()
   assert.equal(new URL(page.url()).host, 'holdfast.invalid')
-  assert.match(sh('dumpsys activity activities | grep -i resumedactivity'), new RegExp(PKG), 'the site opened another app without a click')
+  assert.match(resumed, new RegExp(PKG), 'the site opened another app without a click')
   shot('site')
-  log('чужий сайт не дістався ні до моста, ні до інтернету')
+  log('сайт відкрито за посиланням, чужий сайт не дістався ні до моста, ні до інтернету')
 
   // Звідти хости вже відомі, тож чат створюється без кодів.
   await page.getByRole('link', { name: 'Зробити свій' }).click()

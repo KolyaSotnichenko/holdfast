@@ -65,8 +65,18 @@ public final class MainActivity extends Activity {
     web.setWebViewClient(new Pages());
     web.setWebChromeClient(new Chrome());
     setContentView(web);
-    String link = pageOf(getIntent());
-    web.loadUrl(ORIGIN + (link == null ? "/index.html" : link));
+    // Android міг закрити вікно й відкрити знову: тоді повертаємося туди, де людина була.
+    String url = saved == null ? null : saved.getString("url");
+    if (url == null || !isOwn(Uri.parse(url))) {
+      String link = pageOf(getIntent());
+      url = ORIGIN + (link == null ? "/index.html" : link);
+    }
+    web.loadUrl(url);
+  }
+
+  @Override protected void onSaveInstanceState(Bundle state) {
+    super.onSaveInstanceState(state);
+    state.putString("url", web.getUrl());
   }
 
   @Override protected void onNewIntent(Intent intent) {
