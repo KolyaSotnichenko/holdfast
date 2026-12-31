@@ -4,3 +4,5 @@
 /node_modules/
 /sdk/ts/dist/
 /web/dist/
+/web/dist-app/
+/app/dist/

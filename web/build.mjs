@@ -1,4 +1,5 @@
 // Збирає статичний сайт у web/dist. Його можна віддавати будь-яким вебсервером через HTTPS.
+// З --app збирає ті самі сторінки для застосунку, у web/dist-app (GUI-1).
 import { build } from 'esbuild'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -7,7 +8,10 @@ import path from 'node:path'
 import { inviteOf, shortPage } from './short.ts'
 
 const src = path.join(import.meta.dirname, 'src')
-const dist = path.join(import.meta.dirname, 'dist')
+const app = process.argv.includes('--app')
+// Сюди ведуть посилання, які створює застосунок, і звідси він дізнається перший хост (HOST-7e).
+const home = 'https://kolyasotnichenko.github.io/holdfast/'
+const dist = path.join(import.meta.dirname, app ? 'dist-app' : 'dist')
 const sdk = path.join(import.meta.dirname, '../sdk/ts')
 rmSync(dist, { recursive: true, force: true })
 mkdirSync(dist)
@@ -20,16 +24,19 @@ const named = (name, data) => name.replace('.', `-${createHash('sha256').update(
 const worker = (await build({ ...common, format: 'iife', entryPoints: [path.join(sdk, 'src/worker.ts')], write: false })).outputFiles[0].contents
 const core = readFileSync(path.join(sdk, 'dist/core.wasm.gz'))
 const workerName = named('worker.js', worker)
-const coreName = named('core.wasm.gz', core)
+// Пакувальники Android по-своєму розуміють .gz, тому в застосунку інша назва.
+const coreName = named(app ? 'core.wasmz' : 'core.wasm.gz', core)
 writeFileSync(path.join(dist, workerName), worker)
 writeFileSync(path.join(dist, coreName), core)
 const page = await build({ ...common, splitting: true, chunkNames: 'chunk-[hash]', entryNames: '[name]-[hash]',
-  define: { FRAME_CODE: JSON.stringify(frame), WORKER: JSON.stringify(`./${workerName}`), CORE: JSON.stringify(`./${coreName}`) },
+  define: { FRAME_CODE: JSON.stringify(frame), WORKER: JSON.stringify(`./${workerName}`), CORE: JSON.stringify(`./${coreName}`), APP: String(app), HOME: JSON.stringify(home) },
   entryPoints: [path.join(src, 'app.ts'), path.join(src, 'site.ts'), path.join(src, 'app.css')], outdir: dist })
 const built = name => readdirSync(dist).find(f => f.startsWith(`${name.split('.')[0]}-`) && f.endsWith(name.slice(name.indexOf('.'))))
-const html = name => readFileSync(path.join(src, name), 'utf8').replace(/(?<=")\.\/((?:app|site)\.(?:js|css))(?=")/g, (_, f) => `./${built(f)}`)
+const html = name => (app ? forApp : s => s)(readFileSync(path.join(src, name), 'utf8')).replace(/(?<=")\.\/((?:app|site)\.(?:js|css))(?=")/g, (_, f) => `./${built(f)}`)
+// Застосунок бере з інтернету лише один файл. Значок і маніфест показує ОС.
+function forApp (s) { return s.replace("connect-src 'self'", `connect-src 'self' ${home}start.txt`).replace(/<link rel="(manifest|apple-touch-icon)".*\n/g, '') }
 writeFileSync(path.join(dist, 'index.html'), html('index.html'))
-for (const f of ['manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png']) cpSync(path.join(src, f), path.join(dist, f))
+for (const f of app ? ['icon.svg'] : ['manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png']) cpSync(path.join(src, f), path.join(dist, f))
 writeFileSync(path.join(dist, 'site.html'), html('site.html')
   .replace('__FRAME_HASH__', `sha256-${createHash('sha256').update(frame).digest('base64')}`))
 
@@ -49,13 +56,13 @@ const files = readdirSync(dist).filter(f => !f.endsWith('.txt')).sort()
 const hash = createHash('sha256')
 for (const f of files) hash.update(f).update(readFileSync(path.join(dist, f)))
 const version = `holdfast-${hash.digest('hex').slice(0, 16)}`
-writeFileSync(path.join(dist, 'sw.js'), readFileSync(path.join(src, 'sw.js'), 'utf8')
+if (!app) writeFileSync(path.join(dist, 'sw.js'), readFileSync(path.join(src, 'sw.js'), 'utf8')
   .replace('__VERSION__', version).replace('__FILES__', JSON.stringify(['./', ...files.filter(f => f !== 'index.html')])))
 const total = files.reduce((n, f) => n + readFileSync(path.join(dist, f)).length, 0)
 console.log(`Бібліотек на сторінці: ${roots.size}`)
-console.log(`web/dist: ${files.length} файлів, ${(total / 1e6).toFixed(2)} МБ, ${version}`)
+console.log(`${path.relative(process.cwd(), dist)}: ${files.length} файлів, ${(total / 1e6).toFixed(2)} МБ, ${version}`)
 // GitHub Pages відкриває first.html і за адресою без розширення.
-if (process.env.FIRST_SITE_LINK) {
+if (!app && process.env.FIRST_SITE_LINK) {
   writeFileSync(path.join(dist, 'first.html'), shortPage(process.env.FIRST_SITE_LINK))
   // Звідси нова людина дізнається перший хост (HOST-7e). У кеш файл не потрапляє.
   writeFileSync(path.join(dist, 'start.txt'), inviteOf(process.env.FIRST_SITE_LINK))

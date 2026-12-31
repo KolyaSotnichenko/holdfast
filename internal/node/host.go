@@ -51,7 +51,10 @@ func openHost(opts Options, clocks func() (time.Duration, time.Time)) (_ *Host, 
 		return nil, err
 	}
 	h := &Host{base: base{opts: opts}, clocks: newClockWatch(clocks), stop: make(chan struct{})}
-	if h.key, err = loadKey(filepath.Join(opts.Dir, fileNodeKey), fresh); err != nil {
+	if h.key = opts.Key; h.key == nil {
+		h.key, err = loadKey(filepath.Join(opts.Dir, fileNodeKey), fresh)
+	}
+	if err != nil {
 		return nil, err
 	}
 	path := filepath.Join(opts.Dir, fileConsents)
@@ -75,8 +78,10 @@ func openHost(opts Options, clocks func() (time.Duration, time.Time)) (_ *Host, 
 		return nil, err
 	}
 	h.loop.before = h.watchClock
-	if h.control, err = serveControl(h); err != nil {
-		return nil, err
+	if !opts.Embedded {
+		if h.control, err = serveControl(h); err != nil {
+			return nil, err
+		}
 	}
 	h.start()
 	go h.provide()
@@ -180,6 +185,21 @@ func (h *Host) Allow(terms core.GrantTerms) (string, error) {
 		return "", err
 	}
 	return link.EncodeGrant(g, h.Addrs()), nil
+}
+
+// Code повертає код уже даної згоди: адреси хоста могли змінитися.
+func (h *Host) Code(id core.ID) (code string, err error) {
+	addrs := h.Addrs()
+	err = h.call(func() error {
+		for _, g := range h.consents.Grants() {
+			if g.ID() == id && !h.consents.Withdrawn(g) {
+				code = link.EncodeGrant(g, addrs)
+				return nil
+			}
+		}
+		return ErrUnknownGrant
+	})
+	return code, err
 }
 
 // SetOffer дозволяє хосту самому давати місце в межах o. Нульовий o вимикає (HOST-7).

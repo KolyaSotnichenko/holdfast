@@ -2,6 +2,7 @@
 // той самий, що й до чатів, і лежить у цьому браузері.
 import { type Holdfast, HoldfastError, type SiteView } from 'holdfast-sdk'
 import { h, share } from './dom.ts'
+import { isApp, publicUrl } from './native.ts'
 import { type Picked, plan, type Plan } from './files.ts'
 import { act, backButton, errorLine, onLeave, page, qrImage, show } from './screen.ts'
 import { create } from './start.ts'
@@ -83,7 +84,7 @@ export function showSite (client: Holdfast, home: () => void, space: string, not
   const renew = h('button', { className: 'button', type: 'button', disabled: true, onclick: () => { showPublish(client, home, space) } }, 'Опублікувати нову версію')
   show(...page(sites.title(space) ?? 'Сайт', backButton('Назад', home), note !== '' ? h('p', {}, note) : h('span', { hidden: true }), status, few, link, error,
     h('section', {}, h('div', { className: 'row' }, renew),
-      h('p', { className: 'hint' }, 'Оновити сайт можна лише з цього браузера: ключ до нього лежить тут, копії немає.'))))
+      h('p', { className: 'hint' }, `Оновити сайт можна лише ${isApp ? 'на цьому пристрої' : 'з цього браузера'}: ключ до нього лежить тут, копії немає.`))))
 
   let most = 0
   let linked = false
@@ -102,8 +103,8 @@ export function showSite (client: Holdfast, home: () => void, space: string, not
     if (linked || v.version === '' || v.unsaved > 0) return
     linked = true
     client.invite(space).then(code => {
-      const url = new URL(`./site.html#${code}`, location.href).href
-      const open = h('a', { className: 'button', href: url, target: '_blank', rel: 'noopener' }, 'Відкрити')
+      const url = publicUrl('site.html', code)
+      const open = h('a', { className: 'button', href: `./site.html#${code}`, ...(isApp ? {} : { target: '_blank', rel: 'noopener' }) }, 'Відкрити')
       link.replaceChildren(qrImage(url), h('div', { className: 'row' },
         h('button', { className: 'button main', type: 'button', onclick: () => { void share(url) } }, 'Поділитися посиланням'), open))
     }, () => { linked = false })

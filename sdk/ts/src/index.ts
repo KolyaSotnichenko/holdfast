@@ -19,6 +19,11 @@ export interface Options {
   database?: string
   /** Що робити, коли сховище зайняла інша вкладка: чекати (типово) або лише читати (SITE-9). */
   busy?: 'wait' | 'read'
+  /**
+   * Ключі, які береже хтось інший, наприклад сховище ОС: по 32 байти. temporary: нові щоразу. В обох
+   * випадках у базу вони не потрапляють. Без цього SDK створює ключі й тримає їх у базі.
+   */
+  seeds?: { user: Uint8Array, node: Uint8Array } | 'temporary' | undefined
   /** Сховище зайняла інша вкладка. start завершиться, коли її закриють. */
   onWaiting?: () => void
   /** Працювати далі не можна: диск не пише або ядро зупинилося. Допоможе перезапуск сторінки. */
@@ -98,9 +103,11 @@ export interface SiteSource { path: string, type: string, data: Uint8Array }
 export interface CreateOptions {
   /** Коди згоди хостів. Без них SDK сам просить місце у знайомих хостів (HOST-7). */
   hosts?: string[]
+  /** Коди згоди, які додати до отриманих від знайомих хостів. Самих лише їх не досить. */
+  extra?: string[]
   /** Скільки копій тримати (R). */
   copies?: number
-  /** Після скількох квитанцій запис збережено (W). */
+  /** Після скількох квитанцій запис збережено (W). Типово 2, а якщо копій менше трьох, то 1 (D-52). */
   receipts?: number
   /**
    * Шифрувати записи: хости бачитимуть лише шифр, а читатимуть ті, кому власник дав роль
@@ -151,7 +158,7 @@ export class Holdfast {
 
   static async start (options: Options): Promise<Holdfast> {
     const h = new Holdfast(options)
-    const { nodeSeed, book } = await h.#call<OpenResult>('open', options.database ?? 'holdfast', options.busy ?? 'wait')
+    const { nodeSeed, book } = await h.#call<OpenResult>('open', options.database ?? 'holdfast', options.busy ?? 'wait', options.seeds)
     h.#network = await Network.start({
       seed: nodeSeed,
       book,
@@ -193,8 +200,8 @@ export class Holdfast {
    * Просить у знайомих хостів місце для цього користувача й повертає коди згоди (HOST-7).
    * Кидає no_hosts, якщо жодного хоста ще не знає, і no_space, якщо ніхто не дав.
    */
-  async offers (): Promise<string[]> {
-    const hosts = this.#network!.known().slice(0, MAX_ASKED)
+  async offers (except: string[] = []): Promise<string[]> {
+    const hosts = this.#network!.known().filter(h => !except.includes(h)).slice(0, MAX_ASKED)
     if (hosts.length === 0) throw new HoldfastError('no known hosts', 'no_hosts')
     const codes: string[] = []
     const waiting = new Set(hosts)
@@ -216,14 +223,21 @@ export class Holdfast {
     return codes
   }
 
+  /** Місце в знайомих хостів разом із тим, яке застосунок уже має. */
+  async #ask (extra: string[]): Promise<string[]> {
+    if (extra.length === 0) return await this.offers()
+    const { hosts } = await this.#call<{ hosts: string[] }>('readCodes', extra)
+    return [...extra, ...await this.offers(hosts)]
+  }
+
   /** Створює простір і повертає його id. */
   async create (o: CreateOptions = {}): Promise<string> {
-    const hosts = o.hosts ?? await this.offers()
+    const hosts = o.hosts ?? await this.#ask(o.extra ?? [])
     const nodes = await this.#learn(hosts)
     const copies = o.copies ?? Math.min(3, nodes)
     const space = await this.#call<string>('create', {
       copies,
-      receipts: o.receipts ?? Math.min(2, copies),
+      receipts: o.receipts ?? (copies < 3 ? 1 : 2),
       open: o.open ?? false,
       private: o.private ?? !(o.open === true || o.rules !== undefined),
       module: o.rules ?? new Uint8Array(),

@@ -2,7 +2,8 @@
 // окремій рамці без доступу до цієї сторінки.
 import { Holdfast, HoldfastError, type SiteView, spaceOf } from 'holdfast-sdk'
 import { hashOf, pageOf, parseHash, type Target } from './assets.ts'
-import { h, share } from './dom.ts'
+import { h, iconButton, share } from './dom.ts'
+import { isApp, publicUrl } from './native.ts'
 import { readFrame, type ToFrame } from './site-protocol.ts'
 import { copiesText } from './words.ts'
 
@@ -14,10 +15,12 @@ const root = document.querySelector('#site') as HTMLElement
 /** Стільки чекаємо, перш ніж казати про нестачу копій або мовчання хостів. */
 const PATIENCE = 20_000
 
+const toList = (): void => { location.href = './index.html' }
 const splash = (text: string, ...more: Node[]): void => { root.replaceChildren(h('div', { className: 'splash' }, h('p', {}, text), ...more)) }
 /** Чекати мовчки не можна: людина має знати, що сталося, і мати що натиснути (SITE-9b). */
 const trouble = (text: string, ...more: Node[]): void => {
-  splash(text, ...more, h('button', { className: 'button main', type: 'button', onclick: () => { location.reload() } }, 'Спробувати ще раз'))
+  splash(text, ...more, h('button', { className: 'button main', type: 'button', onclick: () => { location.reload() } }, 'Спробувати ще раз'),
+    ...(isApp ? [h('button', { className: 'button', type: 'button', onclick: toList }, 'До списку чатів')] : []))
 }
 
 function explain (err: unknown): string {
@@ -67,8 +70,8 @@ class Viewer {
     this.#target = target
     this.#status.setAttribute('role', 'status')
     this.#renew.onclick = () => { void this.#load() }
-    this.#bar = h('header', { className: 'sitebar' }, h('span', { className: 'dot' }), h('b', {}, 'Мережа Holdfast'), this.#status,
-      h('button', { className: 'button small', type: 'button', onclick: () => { void share(location.href) } }, 'Поділитися'),
+    this.#bar = h('header', { className: 'sitebar' }, isApp && iconButton('back', 'До списку чатів', toList), h('span', { className: 'dot' }), h('b', {}, 'Мережа Holdfast'), this.#status,
+      h('button', { className: 'button small', type: 'button', onclick: () => { void share(isApp ? publicUrl('site.html', location.hash.slice(1)) : location.href) } }, 'Поділитися'),
       h('a', { href: `./#publish:${invite}` }, 'Зробити свій'), this.#renew)
     addEventListener('message', ({ source, data }) => {
       if (source === null || source !== this.#frame?.contentWindow) return
@@ -156,7 +159,7 @@ class Viewer {
 }
 
 async function main (): Promise<void> {
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {})
+  if (!isApp && 'serviceWorker' in navigator) navigator.serviceWorker.register('./sw.js').catch(() => {})
   const { invite, target } = parseHash(location.hash)
   if (invite === '') { askLink(); return }
   const space = spaceOf(invite)
@@ -171,6 +174,8 @@ async function main (): Promise<void> {
     // Кожен сайт має власне сховище, окреме й від чату.
     database: `holdfast-site-${space}`,
     busy: 'read',
+    // Хостам сайту постійний ключ застосунку знати ні до чого (GUI-5).
+    ...(isApp ? { seeds: 'temporary' as const } : {}),
     onFailure: reason => {
       trouble('Сайт зупинився. Можливо, на пристрої закінчилося місце.', h('p', { className: 'hint' }, reason))
     }

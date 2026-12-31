@@ -34,7 +34,13 @@ type Options struct {
 	Listen    []string // лише для хоста
 	Announce  []string
 	Bootstrap []string
-	Logf      func(format string, args ...any)
+	// Key це ключ хоста, якщо його береже хтось інший, наприклад сховище ОС (GUI-2). Без нього
+	// ключ лежить у теці вузла.
+	Key ed25519.PrivateKey
+	// Embedded: хост працює всередині застосунку, який керує ним сам, тож сокета команд немає.
+	Embedded bool
+	PortMap  bool // просити роутер відкрити порт (GUI-10)
+	Logf     func(format string, args ...any)
 }
 
 // Файли в теці вузла.
@@ -99,7 +105,7 @@ func (b *base) open(key ed25519.PrivateKey) (err error) {
 		return err
 	}
 	b.net, err = p2p.New(p2p.Config{Key: key, Listen: b.opts.Listen, Announce: b.opts.Announce,
-		Bootstrap: b.opts.Bootstrap, BookPath: filepath.Join(b.opts.Dir, fileBook), Logf: b.opts.Logf},
+		Bootstrap: b.opts.Bootstrap, PortMap: b.opts.PortMap, BookPath: filepath.Join(b.opts.Dir, fileBook), Logf: b.opts.Logf},
 		func(from net.NodeID, raw []byte) {
 			b.loop.post(func() {
 				if b.err == nil {
@@ -151,6 +157,21 @@ func (b *base) fail(err error) {
 		close(b.failed)
 	}
 }
+
+// ListenOn повертає адреси всіх мереж для одного порту: QUIC, WebRTC для браузерів і TCP.
+func ListenOn(port int) (addrs []string) {
+	for _, ip := range []string{"/ip4/0.0.0.0", "/ip6/::"} {
+		addrs = append(addrs, fmt.Sprintf("%s/udp/%d/quic-v1", ip, port), fmt.Sprintf("%s/udp/%d/webrtc-direct", ip, port),
+			fmt.Sprintf("%s/tcp/%d", ip, port))
+	}
+	return addrs
+}
+
+// DefaultPort це типовий порт хоста.
+const DefaultPort = 4717
+
+// Public каже, чи має вузол адресу, видиму з інтернету.
+func (b *base) Public() bool { return b.net.Public() }
 
 // Addrs повертає власні адреси вузла.
 func (b *base) Addrs() []string { return b.net.Addrs() }

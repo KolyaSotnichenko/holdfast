@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/binary"
 	"fmt"
+	stdnet "net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -282,4 +284,22 @@ func TestLC5RepliesFollowTheNewConnection(t *testing.T) {
 	after.learn(t, host.Addrs())
 	until(t, "second connection", send(after, host, &net.Heads{Space: core.ID{1}}))
 	until(t, "reply over the new one", send(host, after, &net.Heads{Space: core.ID{2}}))
+}
+
+// Після Close порт вільний одразу: вузол можна зупинити й запустити в тому самому процесі (GUI-8).
+func TestCloseFreesThePort(t *testing.T) {
+	for range 3 {
+		_, key, _ := ed25519.GenerateKey(rand.Reader)
+		tr, err := New(Config{Key: key, Listen: []string{"/ip4/127.0.0.1/udp/29417/quic-v1", "/ip4/127.0.0.1/udp/29417/webrtc-direct", "/ip4/127.0.0.1/tcp/29417"}},
+			func(net.NodeID, []byte) {})
+		if err != nil {
+			t.Fatal(err)
+		}
+		tr.Close()
+		c, err := stdnet.ListenPacket("udp", "127.0.0.1:29417")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.Close()
+	}
 }
