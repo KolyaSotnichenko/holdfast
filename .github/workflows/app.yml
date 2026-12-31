@@ -42,8 +42,6 @@ jobs:
           SHOTS: shots
       - run: node scripts/build-mac.mjs
       - if: always()
-        run: for f in shots/*.png; do echo "SHOT $f"; base64 < "$f" | tr -d '\n' | fold -w 8000; echo; echo "END"; done
-      - if: always()
         uses: actions/upload-artifact@v7
         with:
           name: mac
@@ -82,8 +80,6 @@ jobs:
           profile: pixel_7
           disable-animations: true
           script: node app/test/android.mjs
-      - if: always()
-        run: for f in shots/*.png; do echo "SHOT $f"; base64 < "$f" | tr -d '\n' | fold -w 8000; echo; echo "END"; done
       - if: always()
         uses: actions/upload-artifact@v7
         with:
