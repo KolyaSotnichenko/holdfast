@@ -48,6 +48,7 @@ Holdfast це P2P-платформа для застосунків без цен
 ```
 cmd/holdfastd/        вузол
 cmd/holdfast-sim/     виміри в симуляторі, графіки для docs/results
+cmd/holdfast-app/     застосунок для macOS
 cmd/holdfast-web/  ядро клієнта для браузера (WebAssembly)
 internal/cbor/     детермінований CBOR (чиста логіка)
 internal/core/     операції, граф, права, порядок (чиста логіка)
@@ -61,10 +62,12 @@ internal/net/      повідомлення й інтерфейс Transport, lib
 internal/node/     справжній вузол: логіка разом із диском, мережею й годинником
 internal/site/     формат сайтів
 internal/chat/     формат повідомлень чату
+internal/app/      застосунок: ключі, згода ділитися місцем
 internal/sim/      детермінований симулятор
 internal/api/      локальний API
 sdk/ts/            SDK на TypeScript: мережа, IndexedDB, API
 web/               чат і переглядач сайтів у браузері
+app/               застосунок для Android, перевірки застосунку
 examples/rules/    приклад правил
 examples/site/     перший сайт у мережі
 ```

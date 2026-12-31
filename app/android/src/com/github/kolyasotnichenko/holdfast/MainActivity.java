@@ -9,6 +9,7 @@ import android.content.pm.ApplicationInfo;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Message;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebMessage;
@@ -133,6 +134,12 @@ public final class MainActivity extends Activity {
         }
       }
       return new WebResourceResponse("text/plain", "utf-8", 404, "Not Found", Map.of(), new ByteArrayInputStream(new byte[0]));
+    }
+
+    /** Android забрав пам'ять у сторінки. Без цього він закрив би весь застосунок. */
+    @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+      recreate();
+      return true;
     }
 
     @Override public void onPageFinished(WebView view, String url) {

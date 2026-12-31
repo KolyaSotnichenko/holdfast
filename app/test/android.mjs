@@ -113,9 +113,10 @@ try {
   failed = true
   console.error(err)
   try {
+    const lines = adb('logcat', '-d', '-b', 'main,system,crash').split('\n')
+    console.error(lines.filter(l => /holdfast|chromium|AndroidRuntime|WebView|DEBUG|lowmemory|Killing/i.test(l)).slice(-250).join('\n'))
     mkdirSync(shots ?? dist, { recursive: true })
     writeFileSync(path.join(shots ?? dist, 'android-failed.png'), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 << 20 }))
-    console.error(adb('logcat', '-d', '-t', '400', 'chromium:V', 'AndroidRuntime:E', '*:S'))
   } catch {}
   dump()
 } finally {
