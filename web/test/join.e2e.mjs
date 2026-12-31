@@ -125,7 +125,7 @@ try {
   await olya.goto(url)
   await button(olya, 'Створити чат').tap()
   await button(olya, 'Створити').tap()
-  await olya.getByText('Застосунок ще не знає жодного хоста').waitFor()
+  await olya.getByText('Не вдалося знайти, де зберегти дані').waitFor()
   await olya.goto(`${url}#publish:${first.split('#')[1]}`)
   await button(olya, 'Назад').tap()
   await button(olya, 'Створити чат').tap()
@@ -175,6 +175,22 @@ try {
   await message(ivan, 'Буду!', 'saved')
   await message(olya, 'Буду!')
   assert.equal(await olya.locator('.request').count(), 0)
+
+  // T-START: людина з порожнім браузером відкрила головну сторінку. Перший хост назвала сторінка.
+  const withStart = path.join(work, 'with-start')
+  cpSync(path.join(root, 'web/dist'), withStart, { recursive: true })
+  writeFileSync(path.join(withStart, 'start.txt'), first.split('#')[1])
+  const site3 = serve(withStart)
+  await new Promise(resolve => site3.listen(0, '127.0.0.1', resolve))
+  const newbie = await phone('Новачок')
+  await newbie.goto(`http://localhost:${site3.address().port}/`)
+  await button(newbie, 'Опублікувати сайт').tap()
+  await newbie.getByLabel('Вибрати файли').setInputFiles(single)
+  await button(newbie, 'Опублікувати').tap()
+  await newbie.getByText(/Опубліковано/).waitFor({ timeout: 30_000 })
+  await newbie.close()
+  site3.close()
+  log('новачок опублікував сайт із головної сторінки')
 
   // T-UPD: вийшла нова збірка. Хто щойно відкрив запрошення, одразу потрапляє в неї з тим самим
   // запрошенням. Хто вже щось робить, отримує кнопку, а набране лишається.

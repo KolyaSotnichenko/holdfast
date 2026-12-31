@@ -4,6 +4,7 @@ import { type Holdfast, HoldfastError, type SiteView } from 'holdfast-sdk'
 import { h, share } from './dom.ts'
 import { type Picked, plan, type Plan } from './files.ts'
 import { act, backButton, errorLine, onLeave, page, qrImage, show } from './screen.ts'
+import { create } from './start.ts'
 import { copiesText, plural } from './words.ts'
 
 const KEY = 'site:'
@@ -57,7 +58,7 @@ export function showPublish (client: Holdfast, home: () => void, space?: string)
         .catch(() => { throw new HoldfastError('the files changed, pick them again', 'files') })
       const title = await titleOf(ready!.files.find(f => f.path === 'index.html')!.file)
       // Після невдалої спроби продовжуємо з тим самим простором, а не створюємо ще один.
-      space ??= await client.create()
+      space ??= await create(client)
       sites.save(space, title)
       const changed = await client.publishSite(space, files)
       showSite(client, home, space, changed ? '' : 'Змін немає: ця версія вже опублікована.')

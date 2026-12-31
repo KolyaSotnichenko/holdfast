@@ -5,6 +5,7 @@ import { copy, h, iconButton, share, toast } from './dom.ts'
 import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
 import { act, backButton, confirmed, errorLine, explain, onLeave, page, qrImage, root, show } from './screen.ts'
+import { create } from './start.ts'
 import { showPublish, showSite, sites } from './sites.ts'
 
 declare const WORKER: string
@@ -97,7 +98,7 @@ function showCreate (): void {
   go.onclick = () => {
     void act(go, error, async () => {
       const hosts = codes.value.split(/\s+/).filter(s => s !== '')
-      const space = await client.create({ ...(hosts.length > 0 ? { hosts } : {}), open: open.checked })
+      const space = await create(client, { ...(hosts.length > 0 ? { hosts } : {}), open: open.checked })
       if (title.value.trim() !== '') settings.setTitle(space, title.value)
       showChat(space)
     })
@@ -107,7 +108,7 @@ function showCreate (): void {
     h('section', {}, h('label', { className: 'check' }, open, 'Писати може кожен, хто має посилання'),
       h('p', { className: 'hint' }, 'Інакше ви дозволяєте писати кожному окремо. Читати зможе кожен, хто має посилання. Повідомлення не зашифровані від власників хостів.')),
     h('details', {}, h('summary', {}, 'У мене є коди згоди хостів'), h('label', { className: 'field' }, 'Коди згоди хостів', codes),
-      h('p', { className: 'hint' }, 'По одному в рядку. Код дає власник хоста, на якому працює holdfastd. Без кодів застосунок сам попросить місце у хостів, які вже знає.')),
+      h('p', { className: 'hint' }, 'По одному в рядку. Код дає власник хоста, на якому працює holdfastd. Без кодів застосунок сам попросить місце.')),
     error, h('div', { className: 'row' }, go)))
 }
 
