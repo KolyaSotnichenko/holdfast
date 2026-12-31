@@ -1,7 +1,7 @@
 // Чат Holdfast у браузері. Застосунок лише показує простір, усе інше робить SDK.
 import { type Entry, Holdfast, type SpaceView } from 'holdfast-sdk'
 import { insideApp, isApple } from './browser.ts'
-import { copy, h, iconButton, share, toast } from './dom.ts'
+import { copy, h, iconButton, pageWorker, share, toast } from './dom.ts'
 import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
 import { act, backButton, confirmed, errorLine, explain, onLeave, page, qrImage, root, show } from './screen.ts'
@@ -544,7 +544,7 @@ async function main (): Promise<void> {
     return
   }
   client = await Holdfast.start({
-    worker: new Worker(WORKER),
+    worker: pageWorker(WORKER),
     core: CORE,
     seeds: await seeds(),
     onWaiting: () => { splash('Чат відкрито в іншій вкладці. Закрийте її, і він продовжиться тут.') },

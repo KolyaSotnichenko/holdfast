@@ -58,3 +58,15 @@ export async function share (text: string): Promise<void> {
     if ((err as Error).name !== 'AbortError') await copy(text)
   }
 }
+
+/**
+ * Воркер, який гине разом зі сторінкою. Safari і WKWebView тримають сторінку, з якої пішли,
+ * готовою до повернення, і її воркер далі займав би сховище: наступна сторінка вирішила б, що
+ * чат відкрито в іншій вкладці. Коли до такої сторінки повернулися, вона починає спочатку.
+ */
+export function pageWorker (url: string): Worker {
+  const worker = new Worker(url)
+  addEventListener('pagehide', () => { worker.terminate() })
+  addEventListener('pageshow', e => { if (e.persisted) location.reload() })
+  return worker
+}

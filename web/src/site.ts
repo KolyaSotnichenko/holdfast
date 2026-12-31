@@ -2,7 +2,7 @@
 // окремій рамці без доступу до цієї сторінки.
 import { Holdfast, HoldfastError, type SiteView, spaceOf } from 'holdfast-sdk'
 import { hashOf, pageOf, parseHash, type Target } from './assets.ts'
-import { h, iconButton, share } from './dom.ts'
+import { h, iconButton, pageWorker, share } from './dom.ts'
 import { isApp, publicUrl } from './native.ts'
 import { readFrame, type ToFrame } from './site-protocol.ts'
 import { copiesText } from './words.ts'
@@ -169,7 +169,7 @@ async function main (): Promise<void> {
     return
   }
   const client = await Holdfast.start({
-    worker: new Worker(WORKER),
+    worker: pageWorker(WORKER),
     core: CORE,
     // Кожен сайт має власне сховище, окреме й від чату.
     database: `holdfast-site-${space}`,
