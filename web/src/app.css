@@ -16,7 +16,7 @@
 * { box-sizing: border-box; margin: 0; }
 [hidden] { display: none !important; }
 html, body { height: 100%; }
-body { background: var(--paper); color: var(--ink); overflow-wrap: anywhere; }
+body { display: flow-root; background: var(--paper); color: var(--ink); overflow-wrap: anywhere; }
 #app { height: 100dvh; max-width: 44rem; margin: auto; display: flex; flex-direction: column; }
 button, input, textarea { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--kelp); outline-offset: 2px; }
