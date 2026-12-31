@@ -16,14 +16,15 @@ type NodeID = core.PublicKey
 type Protocol string
 
 const (
-	ProtoSync  Protocol = "/holdfast/sync/1"
-	ProtoStore Protocol = "/holdfast/store/1"
-	ProtoHost  Protocol = "/holdfast/host/1"
-	ProtoAudit Protocol = "/holdfast/audit/1"
+	ProtoSync    Protocol = "/holdfast/sync/1"
+	ProtoStore   Protocol = "/holdfast/store/1"
+	ProtoHost    Protocol = "/holdfast/host/1"
+	ProtoAudit   Protocol = "/holdfast/audit/1"
+	ProtoConsent Protocol = "/holdfast/consent/1"
 )
 
 // Protocols це всі протоколи повідомлень.
-var Protocols = []Protocol{ProtoSync, ProtoStore, ProtoHost, ProtoAudit}
+var Protocols = []Protocol{ProtoSync, ProtoStore, ProtoHost, ProtoAudit, ProtoConsent}
 
 // Transport доставляє повідомлення. Повідомлення може загубитися, прийти двічі або
 // не за чергою. Відправника автентифікує транспорт: той, хто отримує, бачить

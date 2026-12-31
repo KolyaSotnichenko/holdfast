@@ -23,7 +23,7 @@ const chatHelp = `Пишіть повідомлення й натискайте 
   /invite            посилання, щоб запросити інших
   /key               мій ключ
   /allow КЛЮЧ        дозволити писати (власник або адмін)
-  /revoke КЛЮЧ       заборонити писати
+  /revoke КЛЮЧ       заборонити писати або відхилити прохання
   /hosts             хости цього чату
   /add-host КОД      додати хост (власник)
   /drop-host КЛЮЧ    прибрати хост (власник)
@@ -93,7 +93,7 @@ func (a app) chat(ctx context.Context, args []string) error {
 	}
 
 	s := &session{app: a, name: *name, history: *history, changed: make(chan struct{}, 1), shown: map[core.ID]bool{},
-		mine: map[core.ID]*own{}}
+		mine: map[core.ID]*own{}, asked: map[core.ID]bool{}}
 	client, err := node.OpenClient(node.Options{Dir: chatDir(*dir), Replica: a.conf, Bootstrap: bootstrap,
 		Logf: func(string, ...any) {}}, s.observe)
 	if err != nil {
@@ -109,6 +109,9 @@ func (a app) chat(ctx context.Context, args []string) error {
 		}
 	case "join":
 		s.space, err = client.Join(fs.Arg(0))
+		if link.IsInvite(fs.Arg(0)) {
+			s.invite = fs.Arg(0)
+		}
 	case "open":
 		s.space, err = link.ParseKey(fs.Arg(0))
 		if err == nil {
@@ -165,6 +168,8 @@ type session struct {
 	mu    sync.Mutex
 	saved []core.ID // нові EventSaved
 
+	invite string // запрошення, за яким ще треба попросити доступ
+
 	// Далі лише для горутини run.
 	loaded   bool
 	shown    map[core.ID]bool
@@ -174,6 +179,7 @@ type session struct {
 	behind   map[core.PublicKey]bool // про ці хости вже попередили (LC-3)
 	lacking  time.Time               // відколи повних копій менше за R; нуль, якщо вистачає
 	copying  bool                    // про брак копій уже сказано
+	asked    map[core.ID]bool        // про ці прохання вже сказано
 }
 
 func (s *session) info(format string, args ...any) { fmt.Fprintf(s.out, "· "+format+"\n", args...) }
@@ -263,7 +269,8 @@ func (s *session) refresh() error {
 	receipts := map[core.ID]int{}
 	var status replica.SpaceStatus
 	var need uint64
-	loaded := false
+	var requests []core.Request
+	loaded, mayWrite := false, false
 	err := s.client.Do(func(r *replica.Client) error {
 		sp := r.Space(s.space)
 		if sp == nil || sp.Graph() == nil || !s.loaded && sp.Syncing() {
@@ -271,6 +278,13 @@ func (s *session) refresh() error {
 		}
 		loaded = true
 		lines = messages(sp.Graph())
+		{
+			g := sp.Graph()
+			mayWrite = g.MayWrite(s.client.User())
+			if role := g.Role(s.client.User()); role == core.RoleOwner || role == core.RoleAdmin {
+				requests = g.Requests(g.Effective())
+			}
+		}
 		status, _ = r.Status(s.space)
 		need = sp.Graph().Manifest().W
 		_, s.unsaved = r.Queued(s.space)
@@ -328,9 +342,35 @@ func (s *session) refresh() error {
 			s.info("Живих хостів знову вистачає.")
 		}
 	}
+	for _, r := range requests {
+		if !s.asked[r.Op] {
+			s.asked[r.Op] = true
+			s.info("%s·%s просить доступ. Дозволити: /allow %s  Відхилити: /revoke %s", chat.Printable(r.Name), r.Key.String()[:8], r.Key, r.Key)
+		}
+	}
+	if s.invite != "" {
+		s.ask(mayWrite)
+	}
 	s.reportCopies(status)
 	s.reportBehind(status)
 	return nil
+}
+
+// ask просить доступ за запрошенням, з яким відкрили чат (ACL-10).
+func (s *session) ask(mayWrite bool) {
+	invite := s.invite
+	s.invite = ""
+	switch {
+	case mayWrite:
+	case strings.TrimSpace(s.name) == "":
+		s.info("Щоб попросити доступ, відкрийте запрошення ще раз і назвіться: --name ІМ'Я")
+	default:
+		if err := s.client.Ask(invite, s.name); err != nil {
+			s.info("Не вдалося попросити доступ: %v", err)
+			return
+		}
+		s.info("Прохання надіслано. Писати можна буде, щойно власник дозволить.")
+	}
 }
 
 // reportBehind попереджає про хости, які не показують усього, що відомо чату (LC-3).
@@ -420,6 +460,10 @@ func (s *session) handle(input string) (quit bool) {
 		if link, err = s.client.Link(s.space); err == nil {
 			s.info("Посилання: %s", link)
 			s.info("Хто приєднається, зможе читати. Щоб дозволити писати, виконайте /allow з його ключем.")
+			if invite, denied := s.client.Invite(s.space); denied == nil {
+				s.info("Запрошення: %s", invite)
+				s.info("За ним людина ще й просить доступ, а ви відповідаєте /allow. Публічно його не викладайте.")
+			}
 		}
 	case cmd == "/allow", cmd == "/revoke":
 		var key [32]byte

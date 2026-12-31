@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/netip"
 	"slices"
 	"strings"
 	"sync"
@@ -28,8 +29,10 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	libp2pwebrtc "github.com/libp2p/go-libp2p/p2p/transport/webrtc"
 	ma "github.com/multiformats/go-multiaddr"
+	manet "github.com/multiformats/go-multiaddr/net"
 
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
+	"github.com/KolyaSotnichenko/holdfast/internal/link"
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
 )
 
@@ -260,6 +263,67 @@ func (t *Transport) AddAddrs(list []string) ([]net.NodeID, error) {
 		}
 	}
 	return nodes, t.book.save()
+}
+
+// Origin повертає мережу, з якої прийшов вузол: адресу IPv4 або /64 для IPv6 (HOST-7b).
+// Порожньо, якщо з'єднання вже немає.
+func (t *Transport) Origin(n net.NodeID) string {
+	id, err := peerID(n)
+	if err != nil {
+		return ""
+	}
+	for _, c := range t.host.Network().ConnsToPeer(id) {
+		ip, err := manet.ToIP(c.RemoteMultiaddr())
+		if err != nil {
+			continue
+		}
+		addr, _ := netip.AddrFromSlice(ip)
+		if addr = addr.Unmap(); addr.Is6() {
+			prefix, _ := addr.Prefix(64)
+			return prefix.String()
+		}
+		return addr.String()
+	}
+	return ""
+}
+
+// webrtcDirect відділяє адресу UDP від решти адреси для браузера.
+const webrtcDirect = "/webrtc-direct/certhash/"
+
+// AddInviteAddrs додає до книги адреси із запрошення (OPS-5a). Вони для браузера, тож
+// поруч записує й адресу QUIC: порт спільний.
+func (t *Transport) AddInviteAddrs(raw [][]byte) ([]net.NodeID, error) {
+	var list []string
+	for _, b := range raw {
+		a, err := ma.NewMultiaddrBytes(b)
+		if err != nil {
+			return nil, fmt.Errorf("p2p: bad address in the invite: %w", err)
+		}
+		s := a.String()
+		udp, _, browser := strings.Cut(s, webrtcDirect)
+		if _, id, ok := strings.Cut(s, "/p2p/"); ok && browser {
+			list = append(list, udp+"/quic-v1/p2p/"+id)
+		}
+		list = append(list, s)
+	}
+	return t.AddAddrs(list)
+}
+
+// InviteAddrs обирає для запрошення адреси хостів, які зрозуміє браузер (OPS-5a).
+func (t *Transport) InviteAddrs(hosts []net.NodeID) (out [][]byte) {
+	for _, n := range hosts {
+		all := t.AddrsOf(n)
+		own := slices.DeleteFunc(slices.Clone(all), func(a string) bool { return !strings.Contains(a, webrtcDirect) })
+		if len(own) == 0 {
+			own = all // хост не приймає браузерів, але термінал із ним з'єднається
+		}
+		for _, s := range link.Pick(own, func(s string) string { return s }, max(1, link.MaxInviteAddrs/len(hosts))) {
+			if a, err := ma.NewMultiaddr(s); err == nil && len(out) < link.MaxInviteAddrs {
+				out = append(out, a.Bytes())
+			}
+		}
+	}
+	return out
 }
 
 // Connected каже, чи є зараз з'єднання з вузлом.

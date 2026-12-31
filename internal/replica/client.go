@@ -26,6 +26,8 @@ type Client struct {
 	cfg    Config
 	env    sync.Env
 	obs    Observer
+	// OnOffer отримує відповідь на AskSpace. nil замість згоди означає відмову.
+	OnOffer func(host net.NodeID, g *core.Grant)
 
 	com     *sync.Committer
 	view    *view
@@ -85,12 +87,19 @@ func NewClient(node, author ed25519.PrivateKey, cfg Config, env sync.Env, obs Ob
 	}
 	for _, r := range records {
 		sp := c.space(r.Space)
+		var before []net.NodeID
+		if sp.Graph() != nil {
+			before = hostsOf(sp.Graph().Pool())
+		}
 		if err := sp.Restore(r.Raw); err != nil {
 			return nil, err
 		}
-		if op := sp.Graph().Get(r.ID); op.Author() == core.PublicKeyOf(author) && !finished[r.ID] {
+		if op := sp.Graph().Get(r.ID); c.mine(op) && !finished[r.ID] {
 			w := newWrite(op)
 			w.local = true
+			if op.Kind() == core.KindHosts {
+				w.extra = before // хто з них був активним, після перезапуску вже не відомо
+			}
 			sp.queue = append(sp.queue, w)
 		}
 	}
@@ -155,8 +164,12 @@ func (c *Client) Append(id core.ID, kind core.Kind, payload []byte) (*core.Op, e
 	if sp == nil || sp.Graph() == nil {
 		return nil, ErrUnknownSpace
 	}
+	return c.appendBy(c.author, sp, kind, payload)
+}
+
+func (c *Client) appendBy(author ed25519.PrivateKey, sp *opened, kind core.Kind, payload []byte) (*core.Op, error) {
 	heads := sp.Heads()
-	op, err := core.Sign(c.author, core.Body{Space: id, Parents: heads[:min(len(heads), core.MaxParents)],
+	op, err := core.Sign(author, core.Body{Space: sp.ID(), Parents: heads[:min(len(heads), core.MaxParents)],
 		Kind: kind, Payload: payload})
 	if err != nil {
 		return nil, err
@@ -309,8 +322,15 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 		c.view.learn(from, m.State)
 	case *net.Heads:
 		if sp := c.spaces[m.Space]; sp != nil {
+			key := hostSpace{from, m.Space}
+			lacked := !c.view.complete[key]
 			sp.HandleHeads(from, m)
 			c.view.claimed(from, sp.Space, m.Heads, sp.rounds)
+			if lacked && c.view.complete[key] && sp.retries[from] != nil {
+				// REP-3c: запис міг обігнати останню сторінку й отримати відмову.
+				sp.retries[from].at = time.Time{}
+				c.push(sp)
+			}
 		}
 	case *net.Pull:
 		if sp := c.spaces[m.Space]; sp != nil {
@@ -336,6 +356,8 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 				}
 			}
 		}
+	case *net.Offer:
+		c.handleOffer(from, m)
 	case *net.Proof:
 		if sp := c.spaces[m.Space]; sp != nil && sp.Graph() != nil {
 			c.auditor.proof(from, sp.Graph(), m)
@@ -360,6 +382,11 @@ func (c *Client) handleReceipt(from net.NodeID, m *net.Receipt) {
 		t.tries = 0
 	}
 	c.settle(sp)
+	// SYNC-4a: інакше хост нового простору не знав би, що ми підписані, до наступної звірки.
+	drained := !slices.ContainsFunc(sp.queue, func(w *write) bool { return !sp.acks[w.op.ID()][r.Host()] })
+	if drained && !c.view.complete[hostSpace{r.Host(), sp.ID()}] && slices.Contains(c.view.active(sp.Graph()), r.Host()) {
+		sp.Announce(r.Host(), false, false)
+	}
 }
 
 // settle рахує квитанції хостів чинного пулу: після W операцію збережено, після R
@@ -537,8 +564,8 @@ func (c *Client) beat() {
 // clientHandler реалізує sync.Handler.
 type clientHandler Client
 
-func (*clientHandler) Admit(*sync.Space, *core.Op) net.Code       { return "" }
-func (*clientHandler) Room(*sync.Space, net.NodeID, int) net.Code { return "" }
+func (*clientHandler) Admit(*sync.Space, *core.Op) net.Code                 { return "" }
+func (*clientHandler) Room(*sync.Space, net.NodeID, *core.Op, int) net.Code { return "" }
 func (ch *clientHandler) Accepted(s *sync.Space, op *core.Op, from net.NodeID) {
 	ch.obs(Event{Kind: EventAccepted, Space: s.ID(), Op: op.ID(), Node: from})
 }

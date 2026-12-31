@@ -61,6 +61,10 @@ func (g *Graph) authorize(op *Op, before *aclSet) error {
 		if !g.mayWrite(author) {
 			return deny("no right to write")
 		}
+	case KindJoin:
+		if role != RoleGuest {
+			return deny("only an invite key may ask")
+		}
 	case KindACL:
 		change := op.acl
 		target := g.standingIn(before, change.Key).role
@@ -108,6 +112,9 @@ func (g *Graph) Role(key PublicKey) Role { return g.standingIn(g.allACL(), key).
 
 // MayWrite каже, чи може ключ писати дані після всіх операцій графа.
 func (g *Graph) MayWrite(key PublicKey) bool { return g.mayWrite(g.standingIn(g.allACL(), key)) }
+
+// Revoked каже, що ключ не має ролі, бо її відкликано.
+func (g *Graph) Revoked(key PublicKey) bool { return g.standingIn(g.allACL(), key).revoked }
 
 // allACL повертає всі acl-операції графа.
 func (g *Graph) allACL() *aclSet {
@@ -216,7 +223,7 @@ func (g *Graph) Effective() []ID {
 			return active.has(i)
 		}
 		author := standingAt(n)
-		if !g.mayWrite(author) {
+		if may := g.mayWrite(author); n.op.join == nil && !may || n.op.join != nil && author.role != RoleGuest {
 			return false
 		}
 		for _, r := range revokes[n.op.author] {

@@ -44,6 +44,7 @@ type app struct {
 	known  map[core.ID]map[core.ID]bool // записи, вміст яких уже віддано SDK
 	ready  map[core.ID]bool             // початкова синхронізація завершилася
 	sites  map[core.ID]shownSite
+	guests map[core.ID]ed25519.PrivateKey // ключі запрошень, за якими зайшла людина (ACL-9)
 }
 
 // export робить із f функцію JavaScript, яка повертає {value} або {error, code}.
@@ -63,6 +64,7 @@ func errorCode(err error) string {
 		"forbidden": core.ErrForbidden, "rejected": core.ErrRejected, "bad_rules": core.ErrBadRules,
 		"bad_module": rules.ErrModule, "too_large": core.ErrPayloadTooLarge, "bad_code": link.ErrBadCode,
 		"few_hosts": replica.ErrFewHosts, "foreign_grant": replica.ErrForeignGrant, "unknown_space": replica.ErrUnknownSpace,
+		"bad_name": core.ErrBadJoin, "bad_site": site.ErrSite,
 	} {
 		if errors.Is(err, target) {
 			return code
@@ -108,7 +110,7 @@ func start(args []js.Value) (any, error) {
 	}
 	author := ed25519.NewKeyFromSeed(user)
 	a := &app{hooks: hooks, user: core.PublicKeyOf(author), known: map[core.ID]map[core.ID]bool{}, ready: map[core.ID]bool{},
-		sites: map[core.ID]shownSite{}}
+		sites: map[core.ID]shownSite{}, guests: map[core.ID]ed25519.PrivateKey{}}
 	db := &memory{app: a}
 	for _, r := range list(cfg.Get("records"), toGo) {
 		// Перші 32 байти це простір, далі сама операція.
@@ -123,12 +125,20 @@ func start(args []js.Value) (any, error) {
 		return nil, err
 	}
 	a.client, db.records, db.done = client, nil, nil
+	client.OnOffer = func(from net.NodeID, g *core.Grant) {
+		code := ""
+		if g != nil {
+			code = link.EncodeGrant(g, nil) // адресу хоста SDK уже знає
+		}
+		hooks.Call("event", "offer", "", "", from.String(), code)
+	}
 
 	api := map[string]any{"user": a.user.String()}
 	for name, f := range map[string]func([]js.Value) (any, error){
 		"handle": a.handle, "resume": a.resume, "reconnected": a.reconnected, "spaces": a.spaces, "join": a.join, "create": a.create,
 		"addHosts": a.addHosts, "dropHost": a.dropHost, "append": a.append, "setRole": a.setRole, "view": a.view,
 		"invite": a.invite, "readCodes": a.readCodes, "site": a.site, "siteFile": a.siteFile,
+		"inviteWriter": a.inviteWriter, "ask": a.ask, "askSpace": a.askSpace, "publish": a.publish,
 	} {
 		api[name] = export(func(args []js.Value) (any, error) {
 			a.mu.Lock()
@@ -285,27 +295,50 @@ func (a *app) spaces([]js.Value) (any, error) {
 	return toList(a.client.Spaces(), func(id core.ID) any { return id.String() }), nil
 }
 
-// join(invite) повертає простір і адреси хостів, до яких треба з'єднатися.
+// join(invite, hosts) відкриває простір. Без хостів лише розбирає посилання й повертає
+// адреси, до яких треба з'єднатися: ключі хостів з них дістає SDK.
 func (a *app) join(args []js.Value) (any, error) {
-	id, addrs, err := link.DecodeSpace(args[0].String())
-	if err != nil {
-		return nil, err
-	}
-	hosts := list(args[1], func(v js.Value) string { return v.String() })
-	if len(hosts) == 0 {
-		// Перший виклик лише розбирає посилання: ключі хостів з адрес дістає SDK.
-		return map[string]any{"space": id.String(), "addrs": texts(addrs)}, nil
-	}
-	var nodes []net.NodeID
-	for _, h := range hosts {
-		n, err := link.ParseKey(h)
+	var id core.ID
+	var addrs []any
+	var guest ed25519.PrivateKey
+	if code := args[0].String(); link.IsInvite(code) {
+		i, err := link.DecodeInvite(code)
 		if err != nil {
 			return nil, err
 		}
-		nodes = append(nodes, n)
+		id, guest = i.Space, ed25519.NewKeyFromSeed(i.Seed[:])
+		addrs = toList(i.Addrs, func(b []byte) any { return toJS(b) })
+	} else {
+		space, list, err := link.DecodeSpace(code)
+		if err != nil {
+			return nil, err
+		}
+		id, addrs = space, texts(list)
+	}
+	nodes, err := parseKeys(args[1])
+	if err != nil {
+		return nil, err
+	}
+	if len(nodes) == 0 {
+		return map[string]any{"space": id.String(), "addrs": addrs}, nil
+	}
+	if guest != nil {
+		a.guests[id] = guest
 	}
 	a.client.Open(id, nodes)
 	return map[string]any{"space": id.String()}, nil
+}
+
+func parseKeys(v js.Value) ([]net.NodeID, error) {
+	out := make([]net.NodeID, v.Length())
+	for i := range out {
+		key, err := link.ParseKey(v.Index(i).String())
+		if err != nil {
+			return nil, err
+		}
+		out[i] = key
+	}
+	return out, nil
 }
 
 func texts(list []string) []any { return toList(list, func(s string) any { return s }) }
@@ -314,16 +347,20 @@ func grants(v js.Value) ([]*core.Grant, []string, error) {
 	return link.DecodeGrants(list(v, func(v js.Value) string { return v.String() }))
 }
 
-// readCodes(codes) перевіряє коди згоди й повертає адреси хостів, нічого не змінюючи.
+// readCodes(codes) перевіряє коди згоди й повертає хости та їхні адреси, нічого не
+// змінюючи.
 func (a *app) readCodes(args []js.Value) (any, error) {
-	_, addrs, err := grants(args[0])
-	return texts(addrs), err
+	given, addrs, err := grants(args[0])
+	if err != nil {
+		return nil, err
+	}
+	return map[string]any{"addrs": texts(addrs), "hosts": toList(given, func(g *core.Grant) any { return g.Host().String() })}, nil
 }
 
 // create({copies, receipts, open, module, hosts}).
 func (a *app) create(args []js.Value) (any, error) {
 	o := args[0]
-	given, addrs, err := grants(o.Get("hosts"))
+	given, _, err := grants(o.Get("hosts"))
 	if err != nil {
 		return nil, err
 	}
@@ -335,7 +372,7 @@ func (a *app) create(args []js.Value) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"space": id.String(), "addrs": texts(addrs)}, nil
+	return id.String(), nil
 }
 
 func (a *app) addHosts(args []js.Value) (any, error) {
@@ -343,11 +380,11 @@ func (a *app) addHosts(args []js.Value) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	given, addrs, err := grants(args[1])
+	given, _, err := grants(args[1])
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"addrs": texts(addrs)}, a.client.AddHosts(id, given)
+	return nil, a.client.AddHosts(id, given)
 }
 
 func keys(args []js.Value) (a, b [32]byte, err error) {
@@ -406,6 +443,79 @@ func (a *app) invite(args []js.Value) (any, error) {
 	return link.EncodeSpace(space, addrs), nil
 }
 
+// inviteWriter(space, addrs) складає запрошення (OPS-5a). addrs це адреси кожного хоста
+// парами: рядок і той самий multiaddr байтами.
+func (a *app) inviteWriter(args []js.Value) (any, error) {
+	space, err := link.ParseKey(args[0].String())
+	if err != nil {
+		return nil, err
+	}
+	key, err := a.client.Invite(space)
+	if err != nil {
+		return nil, err
+	}
+	i := link.Invite{Space: space, Seed: [32]byte(key.Seed())}
+	type address struct {
+		text string
+		raw  []byte
+	}
+	hosts := list(args[1], func(v js.Value) []address {
+		return list(v, func(v js.Value) address { return address{v.Index(0).String(), toGo(v.Index(1))} })
+	})
+	for _, own := range hosts {
+		for _, addr := range link.Pick(own, func(a address) string { return a.text }, max(1, link.MaxInviteAddrs/len(hosts))) {
+			if len(i.Addrs) < link.MaxInviteAddrs {
+				i.Addrs = append(i.Addrs, addr.raw)
+			}
+		}
+	}
+	return i.Encode(), nil
+}
+
+// ask(space, name) просить доступ за запрошенням, з яким відкрили простір (ACL-10).
+func (a *app) ask(args []js.Value) (any, error) {
+	space, err := link.ParseKey(args[0].String())
+	if err != nil {
+		return nil, err
+	}
+	guest := a.guests[space]
+	if guest == nil {
+		return nil, core.ErrForbidden
+	}
+	return nil, a.client.Ask(space, guest, args[1].String())
+}
+
+// askSpace(hosts) просить у хостів місце (HOST-7a). Кожна відповідь це подія offer.
+func (a *app) askSpace(args []js.Value) (any, error) {
+	hosts, err := parseKeys(args[0])
+	for _, h := range hosts {
+		a.client.AskSpace(h)
+	}
+	return nil, err
+}
+
+// publish(space, files) дописує нову версію сайту. false означає, що змін немає.
+func (a *app) publish(args []js.Value) (any, error) {
+	space, err := link.ParseKey(args[0].String())
+	if err != nil {
+		return nil, err
+	}
+	sp := a.client.Space(space)
+	if sp == nil || sp.Graph() == nil {
+		return nil, replica.ErrUnknownSpace
+	}
+	files := list(args[1], func(v js.Value) site.Source {
+		return site.Source{Path: v.Get("path").String(), Type: v.Get("type").String(), Data: toGo(v.Get("data"))}
+	})
+	return site.Publish(sp.Graph(), files, func(payload []byte) (core.ID, error) {
+		op, err := a.client.Append(space, core.KindData, payload)
+		if err != nil {
+			return core.ID{}, err
+		}
+		return op.ID(), nil
+	})
+}
+
 // spaceView це все, що SDK показує про простір.
 type spaceView struct {
 	Ready    bool     `json:"ready"` // є genesis і пул, початкова синхронізація завершилася
@@ -426,6 +536,25 @@ type spaceView struct {
 	Refused  string   `json:"refused"`
 	Members  []member `json:"members"`
 	Records  []record `json:"records"`
+	// Asking: чи може людина просити доступ (ACL-11).
+	Asking   asking    `json:"asking"`
+	Requests []request `json:"requests"` // лише тим, хто може відповісти
+}
+
+type asking string
+
+const (
+	askNone     asking = ""         // немає запрошення або доступ уже є
+	askWait     asking = "wait"     // запрошення ще не дійшло до хостів
+	askCan      asking = "can"      // можна просити
+	askSent     asking = "sent"     // чекає на відповідь
+	askDeclined asking = "declined" // відмовили
+	askOff      asking = "off"      // запрошення вимкнули
+)
+
+type request struct {
+	Key  string `json:"key"`
+	Name string `json:"name"`
 }
 
 type host struct {
@@ -436,6 +565,7 @@ type host struct {
 type member struct {
 	Key  string `json:"key"`
 	Role string `json:"role"`
+	Name string `json:"name"` // з останнього прохання про доступ
 }
 
 type record struct {
@@ -463,7 +593,8 @@ func (a *app) view(args []js.Value) (any, error) {
 	if sp == nil {
 		return nil, replica.ErrUnknownSpace
 	}
-	v := spaceView{Records: []record{}, Hosts: []host{}, Members: []member{}, Unsaved: []string{}, Behind: []string{}, Active: []string{}}
+	v := spaceView{Records: []record{}, Hosts: []host{}, Members: []member{}, Unsaved: []string{}, Behind: []string{}, Active: []string{},
+		Requests: []request{}}
 	g := sp.Graph()
 	if g == nil {
 		return encode(v)
@@ -484,10 +615,20 @@ func (a *app) view(args []js.Value) (any, error) {
 		v.Hosts = append(v.Hosts, h)
 	}
 
-	effective := map[core.ID]bool{}
-	for _, id := range g.Effective() {
+	effective, active := map[core.ID]bool{}, g.Effective()
+	for _, id := range active {
 		effective[id] = true
 	}
+	requests := g.Requests(active)
+	if role := g.Role(a.user); role == core.RoleOwner || role == core.RoleAdmin {
+		for _, r := range requests {
+			v.Requests = append(v.Requests, request{r.Key.String(), r.Name})
+		}
+	}
+	if guest := a.guests[id]; guest != nil {
+		v.Asking = a.asking(g, core.PublicKeyOf(guest), requests)
+	}
+	names := map[string]string{}
 	known := a.known[id]
 	if known == nil {
 		known = map[core.ID]bool{}
@@ -499,8 +640,11 @@ func (a *app) view(args []js.Value) (any, error) {
 		if key, ok := op.Subject(); ok && !named[key] {
 			named[key] = true
 			if role := g.Role(key); role != core.RoleNone {
-				v.Members = append(v.Members, member{key.String(), string(role)})
+				v.Members = append(v.Members, member{Key: key.String(), Role: string(role)})
 			}
+		}
+		if j, ok := op.Join(); ok && effective[opID] {
+			names[j.Key.String()] = j.Name
 		}
 		// Чужі нечинні записи не показуємо, а про свій автор має знати (ACL-8).
 		if op.Kind() != core.KindData || !effective[opID] && op.Author() != a.user {
@@ -513,7 +657,35 @@ func (a *app) view(args []js.Value) (any, error) {
 		}
 		v.Records = append(v.Records, r)
 	}
+	for i := range v.Members {
+		v.Members[i].Name = names[v.Members[i].Key]
+	}
 	return encode(v)
+}
+
+// asking каже, що людина може зробити із запрошенням guest.
+func (a *app) asking(g *core.Graph, guest core.PublicKey, requests []core.Request) asking {
+	switch {
+	case g.Role(a.user) != core.RoleNone || g.MayWrite(a.user):
+		return askNone
+	case g.Revoked(guest):
+		return askOff
+	case g.Role(guest) != core.RoleGuest:
+		return askWait
+	}
+	for _, r := range requests {
+		if r.Key == a.user {
+			return askSent
+		}
+	}
+	for _, id := range g.Order() {
+		if op := g.Get(id); op.Author() == guest {
+			if j, ok := op.Join(); ok && j.Key == a.user {
+				return askDeclined
+			}
+		}
+	}
+	return askCan
 }
 
 // isReady запам'ятовує, що початкова синхронізація завершилася.
@@ -540,6 +712,8 @@ type siteView struct {
 	Copies   int        `json:"copies"`
 	Want     int        `json:"want"`
 	Online   bool       `json:"online"`
+	Unsaved  int        `json:"unsaved"` // операцій, які ще не мають W квитанцій
+	Refused  string     `json:"refused"`
 }
 
 type siteFile struct {
@@ -562,7 +736,9 @@ func (a *app) site(args []js.Value) (any, error) {
 	if g == nil {
 		return encode(v)
 	}
-	st, _ := a.client.Status(id)
+	st, refused := a.client.Status(id)
+	_, v.Unsaved = a.client.Queued(id)
+	v.Refused = string(refused)
 	v.Copies, v.Want, v.Online = st.Copies, st.Want, a.client.Reachable(id)
 	for _, grant := range g.Pool() {
 		v.Hosts = append(v.Hosts, grant.Host().String())

@@ -21,6 +21,7 @@ func samples() []Message {
 		&Refuse{Space: core.ID{3}, Op: core.ID{4}, Code: CodeQuota},
 		&Challenge{Space: core.ID{3}, Nonce: [32]byte{5}, IDs: ids, Hold: true},
 		&Proof{Space: core.ID{3}, Nonce: [32]byte{5}, Digests: ids, Promise: true},
+		&Ask{Owner: core.PublicKey{6}}, &Offer{Grant: []byte{7}},
 	}
 }
 

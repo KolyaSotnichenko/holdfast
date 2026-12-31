@@ -1,6 +1,8 @@
 package link
 
 import (
+	"errors"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -39,5 +41,24 @@ func TestPickKeepsEveryKind(t *testing.T) {
 	}
 	if got := Pick(addrs[:1], text, 100); len(got) != 1 {
 		t.Errorf("got %v, want the only address", got)
+	}
+}
+
+// OPS-5a: запрошення повертається тим самим, а зіпсоване відхиляється.
+func TestInviteRoundTrip(t *testing.T) {
+	want := Invite{Space: core.ID{1}, Seed: [32]byte{2}, Addrs: [][]byte{{3, 4}, {5}}}
+	code := want.Encode()
+	got, err := DecodeInvite(" " + code + "\n")
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, %v", got, err)
+	}
+	if !IsInvite(code) || IsInvite(EncodeSpace(core.ID{1}, nil)) {
+		t.Error("IsInvite confuses the kinds of links")
+	}
+	many := Invite{Addrs: make([][]byte, MaxInviteAddrs+1)}
+	for _, bad := range []string{"", EncodeSpace(core.ID{1}, nil), code[:len(code)-2], code + "AA", many.Encode()} {
+		if _, err := DecodeInvite(bad); !errors.Is(err, ErrBadCode) {
+			t.Errorf("%q: got %v, want ErrBadCode", bad, err)
+		}
 	}
 }

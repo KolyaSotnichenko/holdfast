@@ -27,6 +27,7 @@ type Role string
 
 const (
 	RoleNone   Role = ""
+	RoleGuest  Role = "guest" // ключ запрошення (ACL-9)
 	RoleReader Role = "reader"
 	RoleWriter Role = "writer"
 	RoleAdmin  Role = "admin"
@@ -35,7 +36,7 @@ const (
 
 // rank упорядковує ролі за правами, щоб видача не могла понизити роль (ACL-2).
 func (r Role) rank() int {
-	return slices.Index([]Role{RoleNone, RoleReader, RoleWriter, RoleAdmin, RoleOwner}, r)
+	return slices.Index([]Role{RoleNone, RoleGuest, RoleReader, RoleWriter, RoleAdmin, RoleOwner}, r)
 }
 
 // ACLChange це payload acl-операції. Вона видає ключу Key роль Role або, якщо
@@ -143,7 +144,7 @@ func decodeACLChange(raw []byte) (*ACLChange, error) {
 		return nil, fmt.Errorf("%w: %w", ErrBadACL, err)
 	}
 	// Власника задає маніфест, видати цю роль не можна (ACL-1).
-	if !c.Revoke && c.Role != RoleReader && c.Role != RoleWriter && c.Role != RoleAdmin {
+	if !c.Revoke && c.Role != RoleGuest && c.Role != RoleReader && c.Role != RoleWriter && c.Role != RoleAdmin {
 		return nil, fmt.Errorf("%w: cannot grant role %q", ErrBadACL, c.Role)
 	}
 	return &c, nil

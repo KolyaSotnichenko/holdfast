@@ -19,11 +19,14 @@ import (
 var ErrBadCode = errors.New("link: bad code")
 
 const (
-	prefixGrant = "hfgrant1."
-	prefixSpace = "hfspace1."
+	prefixGrant  = "hfgrant1."
+	prefixSpace  = "hfspace1."
+	prefixInvite = "hfinvite1."
 
 	// MaxAddrs це найбільше адрес у коді.
 	MaxAddrs = 16
+	// MaxInviteAddrs це найбільше адрес у запрошенні: воно має вміститися у QR-код.
+	MaxInviteAddrs = 3
 )
 
 // encodeCode кодує пару «вміст і адреси» (OPS-5).
@@ -109,6 +112,56 @@ func DecodeSpace(link string) (space core.ID, addrs []string, err error) {
 		return space, nil, fmt.Errorf("%w: space id of %d bytes", ErrBadCode, len(body))
 	}
 	return core.ID(body), addrs, nil
+}
+
+// Invite це запрошення до простору (OPS-5a).
+type Invite struct {
+	Space core.ID
+	Seed  [32]byte // ключ запрошення (ACL-9)
+	Addrs [][]byte // multiaddr у двійковому вигляді
+}
+
+// Encode повертає запрошення рядком.
+func (i Invite) Encode() string {
+	b := cbor.AppendBytes(cbor.AppendHead(nil, cbor.MajorArray, 3), i.Space[:])
+	b = cbor.AppendBytes(b, i.Seed[:])
+	b = cbor.AppendHead(b, cbor.MajorArray, uint64(len(i.Addrs)))
+	for _, a := range i.Addrs {
+		b = cbor.AppendBytes(b, a)
+	}
+	return prefixInvite + base64.RawURLEncoding.EncodeToString(b)
+}
+
+// IsInvite каже, чи схожий рядок на запрошення, а не на посилання для читання.
+func IsInvite(s string) bool { return strings.HasPrefix(strings.TrimSpace(s), prefixInvite) }
+
+// DecodeInvite розбирає запрошення.
+func DecodeInvite(s string) (i Invite, err error) {
+	code, ok := strings.CutPrefix(strings.TrimSpace(s), prefixInvite)
+	if !ok {
+		return i, fmt.Errorf("%w: must start with %s", ErrBadCode, prefixInvite)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(code)
+	if err != nil {
+		return i, fmt.Errorf("%w: %w", ErrBadCode, err)
+	}
+	r := cbor.NewReader(raw)
+	if n := r.Head(cbor.MajorArray); r.Err() == nil && n != 3 {
+		r.Malformed("%d fields", n)
+	}
+	r.Fixed(i.Space[:])
+	r.Fixed(i.Seed[:])
+	n := r.Head(cbor.MajorArray)
+	if n > MaxInviteAddrs {
+		r.Malformed("%d addresses", n)
+	}
+	for ; n > 0 && r.Err() == nil; n-- {
+		i.Addrs = append(i.Addrs, r.Bytes())
+	}
+	if err := r.Done(); err != nil {
+		return Invite{}, fmt.Errorf("%w: %w", ErrBadCode, err)
+	}
+	return i, nil
 }
 
 // ParseKey розбирає ключ або SpaceID із 64 шістнадцяткових цифр.

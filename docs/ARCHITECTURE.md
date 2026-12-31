@@ -25,6 +25,7 @@
 | SDK на TypeScript: мережа, IndexedDB, API | `sdk/ts` | M3 | є |
 | Чат у браузері | `web` | M3 | є, коротко перевірено на Android |
 | Сайти: формат, публікація, переглядач | `internal/site`, `cmd/holdfastd`, `web` | M3a | є |
+| Вхід за запрошенням, місце без кодів, публікація сайту кнопкою | `internal/core`, `internal/replica`, `web` | M3b | є |
 | Локальний API з токенами, приватні простори | `internal/api` | M4 | заплановано |
 
 Зміст етапів і умови переходу між ними описує [ROADMAP.md](ROADMAP.md).

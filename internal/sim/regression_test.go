@@ -16,6 +16,7 @@ func TestRegressions(t *testing.T) {
 		{258, chaos, "те саме"},
 		{298, chaos, "те саме"},
 		{365, chaos, "те саме"},
+		{178, chaos, "після перезапуску власник не повідомляв старий пул про новий, і мережа розділилася"},
 	} {
 		if err := r.run(r.seed); err != nil {
 			t.Errorf("%s: %v", r.why, err)

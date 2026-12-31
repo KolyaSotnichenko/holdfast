@@ -13,17 +13,17 @@ import (
 
 type nothing struct{}
 
-func (nothing) Send(net.NodeID, net.Protocol, []byte)       {}
-func (nothing) Now() time.Time                              { return time.Time{} }
-func (nothing) After(time.Duration, func())                 {}
-func (nothing) Commit(store.Batch, func(error))             {}
-func (nothing) Get(core.ID, core.ID) ([]byte, bool)         { return nil, false }
-func (nothing) Load() ([]store.Record, []core.ID, error)    { return nil, nil, nil }
-func (nothing) Admit(*Space, *core.Op) net.Code             { return "" }
-func (nothing) Room(*Space, net.NodeID, int) net.Code       { return "" }
-func (nothing) Accepted(*Space, *core.Op, net.NodeID)       {}
-func (nothing) Rejected(*Space, core.ID, net.NodeID, error) {}
-func (nothing) Durable(*Space, core.ID)                     {}
+func (nothing) Send(net.NodeID, net.Protocol, []byte)           {}
+func (nothing) Now() time.Time                                  { return time.Time{} }
+func (nothing) After(time.Duration, func())                     {}
+func (nothing) Commit(store.Batch, func(error))                 {}
+func (nothing) Get(core.ID, core.ID) ([]byte, bool)             { return nil, false }
+func (nothing) Load() ([]store.Record, []core.ID, error)        { return nil, nil, nil }
+func (nothing) Admit(*Space, *core.Op) net.Code                 { return "" }
+func (nothing) Room(*Space, net.NodeID, *core.Op, int) net.Code { return "" }
+func (nothing) Accepted(*Space, *core.Op, net.NodeID)           {}
+func (nothing) Rejected(*Space, core.ID, net.NodeID, error)     {}
+func (nothing) Durable(*Space, core.ID)                         {}
 
 // T-NET-5 (NET-6): незнайомців може бути скільки завгодно, а пам'ятаємо небагатьох.
 // Голови хоста пулу лишаються.

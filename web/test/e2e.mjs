@@ -104,6 +104,7 @@ try {
   const owner = await setName(olya, 'Оля')
   await olya.getByRole('button', { name: 'Створити чат' }).tap()
   await olya.getByLabel('Назва, яку бачите лише ви').fill('Похід у Карпати')
+  await olya.getByText('У мене є коди згоди').tap()
   await olya.getByLabel('Коди згоди хостів').fill(hosts.map(h => h.allow(owner)).join('\n'))
   await olya.getByRole('button', { name: 'Створити', exact: true }).tap()
   await write(olya, 'Привіт! Це перше повідомлення з телефона')
@@ -113,9 +114,11 @@ try {
   log('повних копій 3')
 
   await olya.getByRole('button', { name: 'Про чат' }).tap()
-  await olya.getByRole('button', { name: 'Поділитися посиланням' }).tap()
+  await olya.getByRole('button', { name: 'Запросити людей' }).tap()
+  await olya.getByRole('button', { name: 'Посилання лише для читання' }).tap()
   const link = await until('invite', 5_000, async () => { const t = await clipboard(olya); return t.includes('#hfspace1.') && t })
   assert.ok(link.startsWith(url + '#'))
+  await olya.getByRole('button', { name: 'Назад' }).tap()
 
   // Термінал читає той самий чат, другий телефон просить права.
   const terminal = launch('chat', 'join', '--dir', path.join(work, 'terminal'), '--name', 'Тарас', link.split('#')[1])
@@ -127,6 +130,7 @@ try {
   await ivan.getByText('Ви можете лише читати').waitFor()
   await shot(ivan, '2-reader')
   await ivan.getByRole('button', { name: 'Скопіювати мій ключ' }).tap()
+  await olya.getByText('Додати вручну').tap()
   await olya.getByLabel('Ключ людини').fill(await clipboard(ivan))
   await olya.getByRole('button', { name: 'Дозволити писати' }).tap()
   await olya.getByText('пише', { exact: true }).waitFor()
@@ -239,6 +243,7 @@ try {
   await ready(roamer)
   const own = await setName(roamer, 'Мандрівник')
   await roamer.getByRole('button', { name: 'Створити чат' }).tap()
+  await roamer.getByText('У мене є коди згоди').tap()
   await roamer.getByLabel('Коди згоди хостів').fill(far.allow(own))
   await roamer.getByRole('button', { name: 'Створити', exact: true }).tap()
   await write(roamer, 'через Wi-Fi')

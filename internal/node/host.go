@@ -102,6 +102,9 @@ func loadConsents(path string, fresh bool) (*replica.Consents, error) {
 func (h *Host) boot() (err error) {
 	h.host, err = replica.NewHost(h.key, h.opts.Replica, h.newEnv(), h.consents, h.observe)
 	h.proc = h.host
+	if err == nil {
+		h.host.Origin = h.net.Origin
+	}
 	return err
 }
 
@@ -179,6 +182,14 @@ func (h *Host) Allow(terms core.GrantTerms) (string, error) {
 	return link.EncodeGrant(g, h.Addrs()), nil
 }
 
+// SetOffer дозволяє хосту самому давати місце в межах o. Нульовий o вимикає (HOST-7).
+func (h *Host) SetOffer(o replica.Offer) error {
+	if (o.Quota == 0) != (o.Total == 0) || o.Quota > o.Total {
+		return errors.New("node: need 0 < quota <= total")
+	}
+	return h.call(func() error { h.host.SetOffer(o); return nil })
+}
+
 // Leave скасовує згоду (HOST-4).
 func (h *Host) Leave(id core.ID) error {
 	return h.call(func() error {
@@ -215,6 +226,15 @@ type HostStatus struct {
 	Addrs  []string      `json:"addrs"`
 	Grants []GrantStatus `json:"grants"`
 	Spaces []SpaceStatus `json:"spaces"`
+	Offer  *OfferStatus  `json:"offer,omitempty"` // є, коли хост дає місце сам
+}
+
+// OfferStatus описує роздачу місця (HOST-7).
+type OfferStatus struct {
+	Quota    uint64 `json:"quota"`
+	Total    uint64 `json:"total"`
+	Promised uint64 `json:"promised"` // байтів у чинних згодах, які хост роздав сам
+	People   int    `json:"people"`
 }
 
 // GrantStatus описує одну згоду.
@@ -225,6 +245,7 @@ type GrantStatus struct {
 	Quota     uint64 `json:"quota"`
 	Expires   uint64 `json:"expires,omitempty"` // секунди Unix
 	Withdrawn bool   `json:"withdrawn,omitempty"`
+	Offered   bool   `json:"offered,omitempty"` // хост дав її сам (HOST-7)
 }
 
 // SpaceStatus описує простір, який хост зберігає.
@@ -243,8 +264,12 @@ type SpaceStatus struct {
 func (h *Host) Status() (HostStatus, error) {
 	s := HostStatus{Node: h.ID().String(), Addrs: h.Addrs()}
 	err := h.call(func() error {
+		if o, promised, people := h.consents.Offer(time.Now()); o != (replica.Offer{}) {
+			s.Offer = &OfferStatus{o.Quota, o.Total, promised, people}
+		}
 		for _, g := range h.consents.Grants() {
-			gs := GrantStatus{ID: g.ID().String(), Quota: g.Quota, Expires: g.Expires, Withdrawn: h.consents.Withdrawn(g)}
+			gs := GrantStatus{ID: g.ID().String(), Quota: g.Quota, Expires: g.Expires, Withdrawn: h.consents.Withdrawn(g),
+				Offered: h.consents.Offered(g)}
 			if g.Space != (core.ID{}) {
 				gs.Space = g.Space.String()
 			} else {

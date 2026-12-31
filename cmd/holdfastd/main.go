@@ -32,6 +32,9 @@ const usage = `holdfastd: вузол Holdfast
                                          погодитися зберігати простори власника
   holdfastd allow --space ПРОСТІР --quota 1GiB
                                          погодитися зберігати один простір
+  holdfastd offer --total 5GiB [--quota 64MiB]
+                                         самому давати місце кожному, хто попросить
+  holdfastd offer --off                  більше не давати
   holdfastd status                       що хост зберігає і на що погодився
   holdfastd leave ЗГОДА                  скасувати згоду
   holdfastd block [--owner] КЛЮЧ         заборонити простір або власника
@@ -81,7 +84,7 @@ func (a app) main(args []string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	commands := map[string]func(context.Context, []string) error{
-		"run": a.run, "allow": a.allow, "status": a.status, "leave": a.leave, "block": a.block, "unblock": a.unblock,
+		"run": a.run, "allow": a.allow, "offer": a.offer, "status": a.status, "leave": a.leave, "block": a.block, "unblock": a.unblock,
 		"stop": a.stop, "chat": a.chat, "site": a.site, "install": a.install, "uninstall": a.uninstall, "version": a.version,
 	}
 	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
@@ -222,6 +225,41 @@ func (a app) allow(_ context.Context, args []string) error {
 	return nil
 }
 
+// offer дозволяє хосту самому давати місце тим, хто попросить (HOST-7).
+func (a app) offer(_ context.Context, args []string) error {
+	fs, dir := a.flags("offer")
+	quota := fs.String("quota", "64MiB", "скільки місця дістане одна людина")
+	total := fs.String("total", "", "скільки роздати всім разом")
+	off := fs.Bool("off", false, "більше не роздавати; вже дані згоди лишаються")
+	if err := parse(fs, args, 0); err != nil {
+		return err
+	}
+	if *off == (*total != "") {
+		fmt.Fprintln(a.err, "вкажіть або --total, або --off")
+		return errUsage
+	}
+	req := node.Request{Cmd: "offer"}
+	if !*off {
+		var err error
+		if req.Quota, err = parseSize(*quota); err != nil {
+			return err
+		}
+		if req.Total, err = parseSize(*total); err != nil {
+			return err
+		}
+	}
+	if _, err := node.Call(hostDir(*dir), req); err != nil {
+		return err
+	}
+	if *off {
+		fmt.Fprintln(a.out, "Хост більше не роздає місце. Дані тих, хто вже має згоду, лишаються.")
+	} else {
+		fmt.Fprintf(a.out, "Хост сам даватиме до %s кожному, хто попросить, разом не більше %s.\nВи зберігатимете дані незнайомців. Подивитися: holdfastd status. Заборонити й видалити: holdfastd block --owner КЛЮЧ\n",
+			formatSize(req.Quota), formatSize(req.Total))
+	}
+	return nil
+}
+
 func (a app) status(_ context.Context, args []string) error {
 	fs, dir := a.flags("status")
 	asJSON := fs.Bool("json", false, "вивести JSON")
@@ -239,6 +277,10 @@ func (a app) status(_ context.Context, args []string) error {
 		return enc.Encode(s)
 	}
 	fmt.Fprintf(a.out, "Ключ хоста: %s\n", s.Node)
+	if o := s.Offer; o != nil {
+		fmt.Fprintf(a.out, "Роздаю місце: до %s людині, обіцяно %s з %s, людей: %d\n", formatSize(o.Quota),
+			formatSize(o.Promised), formatSize(o.Total), o.People)
+	}
 	fmt.Fprintf(a.out, "\nЗгоди: %d\n", len(s.Grants))
 	for _, g := range s.Grants {
 		what := "простір " + g.Space
@@ -248,6 +290,9 @@ func (a app) status(_ context.Context, args []string) error {
 		fmt.Fprintf(a.out, "  %s\n    %s, до %s", g.ID, what, formatSize(g.Quota))
 		if g.Expires != 0 {
 			fmt.Fprintf(a.out, ", діє до %s", time.Unix(int64(g.Expires), 0).Format(time.DateTime))
+		}
+		if g.Offered {
+			fmt.Fprint(a.out, ", хост дав сам")
 		}
 		if g.Withdrawn {
 			fmt.Fprint(a.out, ", скасовано")

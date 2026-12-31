@@ -1,0 +1,223 @@
+// T-M3B: люди без ключів, кодів і термінала. Оля створює чат кнопкою, Іван заходить за
+// запрошенням і просить доступ, Оля дозволяє. Марта заходить на чужий сайт і публікує свій.
+// Справжні процеси holdfastd, у яких оператор увімкнув роздачу місця (HOST-7).
+//
+//   npm run test:e2e:join       BROWSER=firefox вибирає рушій, SHOTS=тека зберігає знімки
+import assert from 'node:assert/strict'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import path from 'node:path'
+import { buildDaemon, call, cleanup, dump, Host, log, root, serve, until, work } from './hosts.mjs'
+
+const playwright = createRequire(import.meta.url)('playwright')
+const engine = process.env.BROWSER ?? 'chromium'
+const shots = process.env.SHOTS
+const server = serve(path.join(root, 'web/dist'))
+
+let failed = false
+const browser = await playwright[engine].launch()
+const pages = []
+try {
+  buildDaemon()
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
+  const url = `http://localhost:${server.address().port}/`
+  const hosts = [1, 2].map(n => new Host(n))
+  await Promise.all(hosts.map(h => h.start()))
+
+  const phone = async (name, copied = true) => {
+    const { userAgent, isMobile, ...device } = playwright.devices['Pixel 7']
+    const context = await browser.newContext({ ...device, ...(engine === 'chromium' ? { userAgent, isMobile } : {}), locale: 'uk-UA' })
+    if (copied) {
+      await context.addInitScript(() => {
+        Object.defineProperty(navigator, 'share', { value: undefined })
+        Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copied = text } } })
+      })
+    }
+    const page = await context.newPage()
+    page.name = name
+    page.errors = []
+    page.on('pageerror', e => page.errors.push(e.message))
+    page.on('console', m => { if (m.type() === 'error') page.errors.push(m.text()) })
+    pages.push(page)
+    return page
+  }
+  const shot = async (page, name) => {
+    if (shots === undefined) return
+    mkdirSync(shots, { recursive: true })
+    await page.screenshot({ path: path.join(shots, `join-${name}.png`) })
+  }
+  const button = (page, name) => page.getByRole('button', { name, exact: true })
+  const taken = async (page, mark) => await until(mark, 10_000, async () => {
+    const t = await page.evaluate(() => window.copied ?? '')
+    return t.includes(mark) && t
+  })
+  const write = async (page, text) => {
+    await page.getByLabel('Повідомлення').fill(text)
+    await button(page, 'Надіслати').tap()
+  }
+  const message = (page, text, state) =>
+    page.locator(`.msg${state ? `[data-state=${state}]` : ''}`).filter({ hasText: text }).waitFor({ timeout: 30_000 })
+
+  // Хост оператора дізнаються з чужого сайту: так уперше приходить і справжня людина.
+  const content = path.join(work, 'first')
+  mkdirSync(content)
+  writeFileSync(path.join(content, 'index.html'), '<!doctype html><title>Перший</title><h1>Чужий сайт</h1>')
+  const me = path.join(work, 'me')
+  const key = call('site', 'key', '--dir', me)
+  const first = call('site', 'create', content, '--dir', me, '--viewer', `${url}site.html`, ...hosts.flatMap(h => ['--host', h.allow(key, '64MiB')]))
+
+  // Без дозволу оператора місця ніхто не дає.
+  const marta = await phone('Марта')
+  await marta.goto(first)
+  await marta.frameLocator('iframe').getByText('Чужий сайт').waitFor({ timeout: 30_000 })
+  await marta.getByRole('link', { name: 'Зробити свій' }).click()
+  await marta.getByRole('heading', { name: 'Опублікувати сайт' }).waitFor()
+  assert.equal(await marta.evaluate(() => location.hash), '')
+  const site = path.join(work, 'my-site') // з кирилицею в назві теки Playwright зависає
+  mkdirSync(path.join(site, 'css'), { recursive: true })
+  writeFileSync(path.join(site, 'index.html'), '<!doctype html><title>Вишивка Марти</title><link rel="stylesheet" href="css/main.css"><h1>Вишивка</h1><img src="photo.jpg" alt="">')
+  writeFileSync(path.join(site, 'css/main.css'), 'h1 { color: rgb(1, 2, 3) }')
+  writeFileSync(path.join(site, 'photo.jpg'), Buffer.alloc(3 << 20, 7))
+  writeFileSync(path.join(site, '.env'), 'SECRET=1')
+  await marta.getByLabel('Вибрати теку').setInputFiles(site)
+  await marta.getByText(/Вибрано 3 файли, 3,1 МБ/).waitFor()
+  await marta.getByText('Приховані файли пропущено: 1').waitFor()
+  await button(marta, 'Опублікувати').tap()
+  await marta.getByText('Жоден знайомий хост зараз не дає місця').waitFor({ timeout: 20_000 })
+  await shot(marta, '1-refused')
+  log('без дозволу оператора хости місця не дають')
+
+  for (const h of hosts) call('offer', '--dir', h.dir, '--quota', '16MiB', '--total', '64MiB')
+  const pressed = Date.now()
+  await button(marta, 'Опублікувати').tap()
+  await marta.getByText(/Опубліковано/).waitFor({ timeout: 60_000 })
+  log(`сайт на 3 МБ опубліковано кнопкою за ${((Date.now() - pressed) / 1000).toFixed(1)} с`)
+  await marta.getByText('Опубліковано, 2 копії').waitFor({ timeout: 30_000 })
+  log('обидві копії повні')
+  await marta.locator('.qr').waitFor()
+  await shot(marta, '2-published')
+  await button(marta, 'Поділитися посиланням').tap()
+  const link = await taken(marta, 'site.html#hfspace1.')
+
+  const reader = await phone('Читач')
+  await reader.goto(link)
+  // Під час оновлення попередня сторінка лишається, доки нова не готова: дивимося на останню.
+  const shown = reader.locator('iframe').last().contentFrame()
+  await shown.getByRole('heading', { name: 'Вишивка' }).waitFor({ timeout: 30_000 })
+  assert.equal(await shown.locator('h1').evaluate(el => getComputedStyle(el).color), 'rgb(1, 2, 3)')
+  log('інша людина відкрила його за посиланням')
+
+  // Нова версія того самого сайту з одного файлу.
+  await button(marta, 'Опублікувати нову версію').tap()
+  const single = { name: 'сторінка.html', mimeType: 'text/html', buffer: Buffer.from('<!doctype html><title>Вишивка Марти</title><h1>Нова вишивка</h1>') }
+  await marta.getByLabel('Вибрати файли').setInputFiles(single)
+  await button(marta, 'Опублікувати').tap()
+  await marta.getByText(/Опубліковано/).waitFor({ timeout: 30_000 })
+  await button(reader, 'Показати нову версію').tap({ timeout: 30_000 })
+  await shown.getByRole('heading', { name: 'Нова вишивка' }).waitFor()
+  log('сайт оновлено кнопкою')
+  await button(marta, 'Назад').tap()
+  await marta.getByRole('button', { name: 'Вишивка Марти' }).waitFor()
+  await shot(marta, '3-home')
+
+  // Чат без кодів: хости Оля знає з того ж сайту, який відкрила в застосунку.
+  const olya = await phone('Оля')
+  await olya.goto(url)
+  await button(olya, 'Створити чат').tap()
+  await button(olya, 'Створити').tap()
+  await olya.getByText('Застосунок ще не знає жодного хоста').waitFor()
+  await olya.goto(`${url}#publish:${first.split('#')[1]}`)
+  await button(olya, 'Назад').tap()
+  await button(olya, 'Створити чат').tap()
+  await olya.getByLabel('Назва, яку бачите лише ви').fill('Похід')
+  const create = Date.now()
+  await button(olya, 'Створити').tap()
+  await button(olya, 'Запросити людей').waitFor({ timeout: 20_000 })
+  log(`чат без кодів створено за ${((Date.now() - create) / 1000).toFixed(1)} с`)
+  await shot(olya, '4-empty')
+  await button(olya, 'Запросити людей').tap()
+  await olya.locator('.qr').waitFor()
+  await shot(olya, '5-invite')
+  await button(olya, 'Надіслати запрошення').tap()
+  const invite = await taken(olya, '#hfinvite1.')
+  assert.ok(invite.length < 700, `запрошення на ${invite.length} символів погано читається з QR-коду`)
+  await button(olya, 'Назад').tap()
+  await olya.getByLabel('Як вас підписувати?').fill('Оля')
+  await write(olya, 'Збираємось о восьмій')
+  await message(olya, 'о восьмій', 'saved')
+
+  // Іван читає одразу, а пише лише після дозволу.
+  const ivan = await phone('Іван')
+  const opened = Date.now()
+  await ivan.goto(invite)
+  await message(ivan, 'о восьмій')
+  log(`запрошений читає чат через ${((Date.now() - opened) / 1000).toFixed(1)} с`)
+  assert.equal(await ivan.evaluate(() => location.hash), '', 'ключ запрошення не лишається в адресі')
+  assert.equal(await ivan.getByLabel('Повідомлення').count(), 0)
+  await ivan.getByLabel('Щоб писати тут, назвіться').fill('Іван')
+  await shot(ivan, '6-newcomer')
+  await button(ivan, 'Попросити доступ').tap()
+  await ivan.getByText('Прохання надіслано').waitFor()
+  const asked = Date.now()
+  await olya.locator('.request').filter({ hasText: 'Іван' }).waitFor()
+  log(`власниця побачила прохання через ${((Date.now() - asked) / 1000).toFixed(1)} с`)
+  await shot(olya, '7-request')
+
+  // Після перезавантаження прохання не губиться й удруге не просить.
+  await ivan.reload()
+  await ivan.getByRole('button', { name: /Чат / }).tap()
+  await ivan.getByText('Прохання надіслано').waitFor()
+  await button(olya, 'Дозволити').tap()
+  const allowed = Date.now()
+  await ivan.getByLabel('Повідомлення').waitFor()
+  log(`після «Дозволити» можна писати через ${((Date.now() - allowed) / 1000).toFixed(1)} с`)
+  await write(ivan, 'Буду!')
+  await message(ivan, 'Буду!', 'saved')
+  await message(olya, 'Буду!')
+  assert.equal(await olya.locator('.request').count(), 0)
+
+  // Відмова й вимкнене посилання.
+  const stranger = await phone('Чужий')
+  await stranger.goto(invite)
+  await stranger.getByLabel('Щоб писати тут, назвіться').fill('Чужий')
+  await button(stranger, 'Попросити доступ').tap()
+  await button(olya, 'Відхилити').tap()
+  await stranger.getByText('Ваше прохання відхилили').waitFor()
+  await button(olya, 'Запросити').tap()
+  await button(olya, 'Вимкнути посилання').tap()
+  await button(olya, 'Точно вимкнути?').tap()
+  await olya.getByText('Посилання вимкнено').waitFor()
+  const late = await phone('Запізнілий')
+  await late.goto(invite)
+  await late.getByText('Це запрошення вже вимкнули').waitFor({ timeout: 30_000 })
+  await button(olya, 'Створити нове').tap()
+  await button(olya, 'Надіслати запрошення').tap()
+  const next = await until('нове запрошення', 10_000, async () => {
+    const t = await olya.evaluate(() => window.copied)
+    return t !== invite && t
+  })
+  await late.goto('about:blank')
+  await late.goto(next)
+  await late.getByLabel('Щоб писати тут, назвіться').waitFor({ timeout: 30_000 })
+  await button(olya, 'Назад').tap()
+  await write(olya, 'Чат далі живий')
+  await message(olya, 'Чат далі живий', 'saved')
+  await message(ivan, 'Чат далі живий')
+  log('відмова, вимкнене й нове посилання працюють')
+
+  for (const p of pages) assert.deepEqual(p.errors.filter(e => !/net::ERR|Failed to load resource|ServiceWorker/.test(e)), [], p.name)
+  log('усе гаразд')
+} catch (err) {
+  failed = true
+  console.error(err)
+  for (const p of pages) {
+    if (p.isClosed()) continue
+    console.error(`--- ${p.name}: ${p.errors.join('; ')}\n${await p.locator('body').innerText().catch(() => '')}`)
+  }
+  dump()
+} finally {
+  await browser.close()
+  server.close()
+  cleanup()
+}
+process.exit(failed ? 1 : 0)

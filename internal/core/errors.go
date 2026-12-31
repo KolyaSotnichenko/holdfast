@@ -24,6 +24,8 @@ var (
 	ErrBadManifest = errors.New("core: bad manifest")
 	// ErrBadACL: неправильний payload acl-операції.
 	ErrBadACL = errors.New("core: bad acl payload")
+	// ErrBadJoin: неправильний payload операції join.
+	ErrBadJoin = errors.New("core: bad join payload")
 )
 
 // Помилки, які залежать від простору операції.
