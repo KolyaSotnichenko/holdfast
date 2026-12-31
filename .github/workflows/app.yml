@@ -1,0 +1,82 @@
+name: Застосунок
+
+# Збирає застосунок і перевіряє його на справжніх macOS і Android (тести T-GUI).
+on:
+  push:
+    branches: [main]
+    paths: &paths [app/**, cmd/holdfast-app/**, cmd/holdfast-web/**, internal/**, sdk/**, web/**, scripts/**, go.mod, package-lock.json, package.json, .github/workflows/app.yml]
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
+      - run: npm run build:app
+      - run: go vet ./cmd/holdfast-app ./internal/app
+      - run: go test ./internal/app
+      - run: node scripts/build-mac.mjs --test
+      - run: node app/test/mac.mjs
+        timeout-minutes: 10
+        env:
+          SHOTS: shots
+      - run: node scripts/build-mac.mjs
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: |
+            app/dist/*.zip
+            shots
+          if-no-files-found: ignore
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
+      - run: npm run build:app
+      - run: node scripts/build-android.mjs --debug
+      - run: node scripts/build-android.mjs --unsigned
+      - run: npm install --no-save --ignore-scripts playwright@1.63.0
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        env:
+          SHOTS: shots
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: node app/test/android.mjs
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: |
+            app/dist/*.apk
+            app/dist/*.png
+            shots
+          if-no-files-found: ignore
