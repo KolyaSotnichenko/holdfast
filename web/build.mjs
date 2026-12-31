@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { shortPage } from './short.ts'
+import { inviteOf, shortPage } from './short.ts'
 
 const src = path.join(import.meta.dirname, 'src')
 const dist = path.join(import.meta.dirname, 'dist')
@@ -57,5 +57,7 @@ console.log(`web/dist: ${files.length} файлів, ${(total / 1e6).toFixed(2)}
 // GitHub Pages відкриває first.html і за адресою без розширення.
 if (process.env.FIRST_SITE_LINK) {
   writeFileSync(path.join(dist, 'first.html'), shortPage(process.env.FIRST_SITE_LINK))
+  // Звідси нова людина дізнається перший хост (HOST-7e). У кеш файл не потрапляє.
+  writeFileSync(path.join(dist, 'start.txt'), inviteOf(process.env.FIRST_SITE_LINK))
   console.log('Коротка адреса: ./first')
 }

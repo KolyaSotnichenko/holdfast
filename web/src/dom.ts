@@ -50,7 +50,7 @@ export async function copy (text: string): Promise<void> {
 export async function share (text: string): Promise<void> {
   if (navigator.share === undefined) { await copy(text); return }
   try {
-    await navigator.share({ url: text })
+    await navigator.share(text.startsWith('https://') ? { url: text } : { text })
   } catch (err) {
     if ((err as Error).name !== 'AbortError') await copy(text)
   }

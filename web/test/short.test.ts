@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { shortPage } from '../short.ts'
+import { inviteOf, shortPage } from '../short.ts'
 
 test('коротка сторінка веде на повне посилання', () => {
   for (const link of ['hfspace1.Ab_-9', ' https://example.org/holdfast/site.html#hfspace1.Ab_-9\n']) {
+    assert.equal(inviteOf(link), 'hfspace1.Ab_-9')
     assert.match(shortPage(link), /content="0; url=\.\/site\.html#hfspace1\.Ab_-9"/)
   }
 })

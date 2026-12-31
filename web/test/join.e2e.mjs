@@ -4,7 +4,7 @@
 //
 //   npm run test:e2e:join       BROWSER=firefox вибирає рушій, SHOTS=тека зберігає знімки
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { cpSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { buildDaemon, call, cleanup, dump, Host, log, root, serve, until, work } from './hosts.mjs'
@@ -125,7 +125,7 @@ try {
   await olya.goto(url)
   await button(olya, 'Створити чат').tap()
   await button(olya, 'Створити').tap()
-  await olya.getByText('Застосунок ще не знає жодного хоста').waitFor()
+  await olya.getByText('Не вдалося знайти, де зберегти дані').waitFor()
   await olya.goto(`${url}#publish:${first.split('#')[1]}`)
   await button(olya, 'Назад').tap()
   await button(olya, 'Створити чат').tap()
@@ -175,6 +175,71 @@ try {
   await message(ivan, 'Буду!', 'saved')
   await message(olya, 'Буду!')
   assert.equal(await olya.locator('.request').count(), 0)
+
+  // T-START: людина з порожнім браузером відкрила головну сторінку. Перший хост назвала сторінка.
+  const withStart = path.join(work, 'with-start')
+  cpSync(path.join(root, 'web/dist'), withStart, { recursive: true })
+  writeFileSync(path.join(withStart, 'start.txt'), first.split('#')[1])
+  const site3 = serve(withStart)
+  await new Promise(resolve => site3.listen(0, '127.0.0.1', resolve))
+  const newbie = await phone('Новачок')
+  await newbie.goto(`http://localhost:${site3.address().port}/`)
+  await button(newbie, 'Опублікувати сайт').tap()
+  await newbie.getByLabel('Вибрати файли').setInputFiles(single)
+  await button(newbie, 'Опублікувати').tap()
+  await newbie.getByText(/Опубліковано/).waitFor({ timeout: 30_000 })
+  await newbie.close()
+  site3.close()
+  log('новачок опублікував сайт із головної сторінки')
+
+  // T-UPD: вийшла нова збірка. Хто щойно відкрив запрошення, одразу потрапляє в неї з тим самим
+  // запрошенням. Хто вже щось робить, отримує кнопку, а набране лишається.
+  const release = path.join(work, 'release')
+  cpSync(path.join(root, 'web/dist'), release, { recursive: true })
+  const site2 = serve(release)
+  await new Promise(resolve => site2.listen(0, '127.0.0.1', resolve))
+  const moved = invite.replace(url, `http://localhost:${site2.address().port}/`)
+  const publish = n => {
+    for (const [f, from, to] of [['index.html', /<title>.*<\/title>/, `<title>Збірка ${n}</title>`], ['sw.js', /const VERSION = '[^']*'/, `const VERSION = 'holdfast-${n}'`]]) {
+      writeFileSync(path.join(release, f), readFileSync(path.join(release, f), 'utf8').replace(from, to))
+    }
+  }
+  const title = async (page, n) => { await page.waitForFunction(t => document.title === t, `Збірка ${n}`, { timeout: 20_000 }) }
+  publish(1)
+  const guest = await phone('Гість')
+  await guest.goto(moved)
+  await guest.evaluate(async () => { await navigator.serviceWorker.ready })
+  await guest.goto('about:blank')
+  publish(2)
+  await guest.goto(moved)
+  await title(guest, 2)
+  await guest.getByLabel('Щоб писати тут, назвіться').fill('Гість')
+  assert.equal(await guest.evaluate(() => location.hash), '')
+  await guest.getByLabel('Щоб писати тут, назвіться').press('End')
+  publish(3)
+  await guest.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')) })
+  await button(guest, 'Оновити').waitFor({ timeout: 20_000 })
+  await shot(guest, '8-update')
+  assert.equal(await guest.getByLabel('Щоб писати тут, назвіться').inputValue(), 'Гість')
+  assert.ok(await guest.evaluate(() => document.documentElement.scrollHeight <= innerHeight), 'смуга не виштовхує поле за екран')
+  await button(guest, 'Оновити').tap()
+  await title(guest, 3)
+  await guest.close()
+  site2.close()
+  log('нова збірка вмикається сама')
+
+  // T-OPS-5b: посилання відкрили всередині Telegram. Порада є до прохання, посилання не губиться.
+  const inside = await phone('У Telegram')
+  await inside.addInitScript(() => { window.TelegramWebviewProxy = {} })
+  await inside.goto(invite)
+  await inside.getByText('Краще відкрийте чат у').waitFor({ timeout: 30_000 })
+  await shot(inside, '9-inside-app')
+  assert.equal(await inside.evaluate(() => location.hash), invite.slice(invite.indexOf('#')))
+  await button(inside, 'Скопіювати посилання').tap()
+  assert.equal(await inside.evaluate(() => window.copied), invite)
+  assert.equal(await ivan.getByText('Краще відкрийте чат у').count(), 0)
+  await inside.close()
+  log('у вбудованому браузері видно пораду')
 
   // Відмова й вимкнене посилання.
   const stranger = await phone('Чужий')
