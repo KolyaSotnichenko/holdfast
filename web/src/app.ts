@@ -1,5 +1,6 @@
 // Чат Holdfast у браузері. Застосунок лише показує простір, усе інше робить SDK.
 import { type Entry, Holdfast, type SpaceView } from 'holdfast-sdk'
+import { insideApp, isApple } from './browser.ts'
 import { copy, h, iconButton, share, toast } from './dom.ts'
 import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
@@ -23,11 +24,17 @@ const settings = {
   setTitle (space: string, v: string): void { localStorage.setItem(`title:${space}`, v.trim().slice(0, 60)) }
 }
 
+const inApp = insideApp(window, navigator.userAgent, (navigator as { standalone?: boolean }).standalone === true)
+/** Посилання, за якими чати відкрито щойно: щоб перенести їх у звичайний браузер. */
+const links = new Map<string, string>()
+
 const shortKey = (key: string): string => key.slice(0, 8)
 
 function storageNotice (): HTMLElement {
   const el = h('p', { className: 'notice', hidden: true },
-    'Браузер не обіцяє зберігати дані цього сайту. Якщо довго його не відкривати, він може стерти ваш ключ і повідомлення з черги. Додайте сторінку на головний екран або в закладки.')
+    'Браузер не обіцяє зберігати дані цього сайту. Якщо довго його не відкривати, він може стерти ваш ключ і повідомлення з черги. ' +
+    // На iOS сторінка з головного екрана має окреме сховище: порада додати її туди дала б нового користувача.
+    (isApple(navigator.userAgent) ? 'Заходьте сюди хоча б раз на тиждень.' : 'Додайте сторінку на головний екран або в закладки.'))
   void persistent.then(yes => { el.hidden = yes })
   return el
 }
@@ -46,7 +53,7 @@ function showHome (): void {
   show(...page('Чати', iconButton('gear', 'Налаштування', showSettings),
     storageNotice(),
     chats.length === 0
-      ? h('p', {}, 'Тут ще порожньо. Відкрийте чат за посиланням, яке вам надіслали, або створіть свій.')
+      ? h('p', {}, 'Тут ще порожньо. Щоб потрапити в чат знайомих, попросіть у них запрошення: у чаті вони натискають «Запросити», потім «Надіслати запрошення». Відкрийте надіслане посилання, і все.')
       : list,
     h('section', {}, h('h2', {}, 'Відкрити чат'), form),
     h('section', {}, h('h2', {}, 'Створити своє'),
@@ -75,7 +82,10 @@ function showHome (): void {
 
 async function join (text: string): Promise<void> {
   // Приймаємо і саме посилання, і адресу сторінки з ним після #.
-  showChat(await client.join(text.trim().split('#').at(-1)!))
+  const code = text.trim().split('#').at(-1)!
+  const space = await client.join(code)
+  links.set(space, code)
+  showChat(space)
 }
 
 function showCreate (): void {
@@ -247,7 +257,18 @@ function showChat (space: string): void {
 }
 
 const isAdmin = (v: SpaceView): boolean => v.owner === client.user || v.role === 'admin'
+const ASK_INVITE = 'Я бачу чат у Holdfast, але можу лише читати. Надішли мені, будь ласка, запрошення: онови сторінку, відкрий чат, натисни «Запросити» вгорі, а тоді «Надіслати запрошення».'
 const MAX_SHOWN = 3 // стільки прохань видно одразу
+
+/** Порада перейти у звичайний браузер, доки людина ще не попросила доступ (OPS-5b). */
+function moveOut (space: string): HTMLElement | false {
+  const code = links.get(space)
+  if (!inApp || code === undefined) return false
+  const browser = isApple(navigator.userAgent) ? 'Safari' : 'звичайному браузері'
+  return h('div', { className: 'notice' }, h('p', {}, `Краще відкрийте чат у ${browser}. Зараз він усередині іншого застосунку, і в ${browser} доступ довелося б просити знову.`),
+    h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(`${location.origin}${location.pathname}#${code}`) } }, 'Скопіювати посилання')),
+    h('p', {}, `Вставте його в адресний рядок. Або лишайтеся тут, якщо ${browser === 'Safari' ? 'Safari вам не потрібен' : 'так зручніше'}.`))
+}
 
 /** Замість поля повідомлення: що може зробити той, кому писати ще не дозволили. */
 function newcomer (space: string, asking: SpaceView['asking']): HTMLElement {
@@ -263,15 +284,15 @@ function newcomer (space: string, asking: SpaceView['asking']): HTMLElement {
           settings.name = name.value
           await client.ask(space, settings.name)
         })
-      } }, h('label', { className: 'field' }, 'Щоб писати тут, назвіться', name), h('div', { className: 'row' }, go), error)
+      } }, moveOut(space), h('label', { className: 'field' }, 'Щоб писати тут, назвіться', name), h('div', { className: 'row' }, go), error)
     }
     case 'sent': return box('Прохання надіслано. Коли його приймуть, тут з\'явиться поле для повідомлень.')
     case 'wait': return box('Запрошення ще не дійшло до хостів. Воно спрацює, щойно той, хто вас запросив, буде на зв\'язку.')
     case 'declined': return box('Ваше прохання відхилили. Читати чат можна й далі.')
     case 'off': return box('Це запрошення вже вимкнули. Попросіть нове посилання.')
   }
-  return box('Ви можете лише читати. Щоб писати, попросіть у власника чату запрошення або надішліть йому свій ключ.',
-    h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(client.user) } }, 'Скопіювати мій ключ')))
+  return box('Це посилання дає лише читати. Щоб писати, потрібне запрошення від власника чату.',
+    h('div', { className: 'row' }, h('button', { className: 'button main', type: 'button', onclick: () => { void share(ASK_INVITE) } }, 'Попросити запрошення')))
 }
 
 // --- Запрошення ---
@@ -439,9 +460,38 @@ const splash = (text: string, ...more: Node[]): void => { show(h('div', { classN
 /** Посилання «Зробити свій сайт» у переглядачі. */
 const PUBLISH = 'publish:'
 
+/** Із чим відкрили сторінку. Потрібне, щоб нова збірка відкрила те саме. */
+let opened = ''
+
+/** Нова збірка (SITE-9c): якщо людина ще нічого не торкалася, вмикаємо її самі, інакше питаємо. */
+async function keepFresh (): Promise<void> {
+  if (!('serviceWorker' in navigator)) return
+  let touched = false
+  for (const kind of ['pointerdown', 'keydown']) addEventListener(kind, () => { touched = true }, { once: true, capture: true })
+  // Перша збірка в цьому браузері нікого не замінює.
+  let had = navigator.serviceWorker.controller !== null
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!had) { had = true; return }
+    if (!touched) {
+      if (opened !== '') history.replaceState(null, '', `#${opened}`)
+      location.reload()
+      return
+    }
+    document.querySelector('.update')?.remove()
+    root.before(h('div', { className: 'notice update' }, 'Вийшла нова версія.',
+      h('button', { className: 'button small', type: 'button', onclick: () => { location.reload() } }, 'Оновити')))
+  })
+  const registration = await navigator.serviceWorker.register('./sw.js')
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') registration.update().catch(() => {}) // без мережі працює стара
+  })
+}
+
 async function openHash (): Promise<void> {
   const invite = location.hash.slice(1)
-  history.replaceState(null, '', location.pathname + location.search)
+  opened = invite
+  // У вбудованому браузері посилання лишаємо: з ним працює «Відкрити в Safari» з його меню.
+  if (!inApp) history.replaceState(null, '', location.pathname + location.search)
   if (invite === '') { showHome(); return }
   try {
     if (invite.startsWith(PUBLISH)) {
@@ -475,7 +525,7 @@ async function main (): Promise<void> {
   persistent = Holdfast.persist().catch(() => false)
   addEventListener('hashchange', () => { if (location.hash !== '') void openHash() })
   await openHash()
-  if ('serviceWorker' in navigator) await navigator.serviceWorker.register('./sw.js')
+  await keepFresh()
 }
 
 main().catch((err: unknown) => { splash(explain(err)) })
