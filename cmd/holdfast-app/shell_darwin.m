@@ -233,7 +233,7 @@ static Shell *shell;
 }
 
 #ifdef HOLDFAST_TEST
-// Кожен рядок вводу це {"js": код, "frame": чи в чужій рамці} або {"clear": true}, {"shot": файл}.
+// Кожен рядок вводу це {"js": код, "frame": чи в чужій рамці} або {"clear": true}, {"shot": файл}, {"secret": true}.
 - (void)serveTests {
   void (^say)(id, NSError *) = ^(id value, NSError *error) {
     NSDictionary *out = error != nil ? @{@"error" : error.userInfo[@"WKJavaScriptExceptionMessage"] ?: error.localizedDescription} : @{@"value" : value ?: NSNull.null};
@@ -249,6 +249,13 @@ static Shell *shell;
       dispatch_async(dispatch_get_main_queue(), ^{
         if (ask[@"clear"] != nil) {
           [self.web.configuration.websiteDataStore removeDataOfTypes:WKWebsiteDataStore.allWebsiteDataTypes modifiedSince:NSDate.distantPast completionHandler:^{ say(@YES, nil); }];
+        } else if (ask[@"secret"] != nil) {
+          // Іншій програмі, навіть security, Keychain цього запису без дозволу людини не віддасть.
+          void *data = NULL;
+          int size = 0;
+          int status = hfSecretLoad(&data, &size);
+          say(status == 0 ? [[NSString alloc] initWithBytes:data length:size encoding:NSUTF8StringEncoding] : nil, nil);
+          free(data);
         } else if (ask[@"shot"] != nil) {
           [self.web takeSnapshotWithConfiguration:nil completionHandler:^(NSImage *image, NSError *error) {
             NSBitmapImageRep *bitmap = [NSBitmapImageRep imageRepWithData:image.TIFFRepresentation];

@@ -134,9 +134,10 @@ try {
   await app.shot('sharing')
 
   // Ключі лише в Keychain, а після перезапуску все як було.
+  const saved = JSON.parse(await app.ask({ secret: true }))
   await app.quit()
+  execFileSync('security', ['find-generic-password', '-s', ID], { stdio: 'ignore' })
   const walk = dir => readdirSync(dir, { recursive: true, withFileTypes: true }).filter(f => f.isFile()).map(f => path.join(f.parentPath, f.name))
-  const saved = JSON.parse(execFileSync('security', ['find-generic-password', '-s', ID, '-w'], { encoding: 'utf8', timeout: 20_000 }))
   assert.deepEqual(Object.keys(saved).sort(), ['host', 'node', 'user'])
   const library = path.join(os.homedir(), 'Library')
   for (const f of [data, path.join(library, 'WebKit', ID), path.join(library, 'WebKit/Holdfast')].filter(existsSync).flatMap(walk)) {

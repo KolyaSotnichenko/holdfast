@@ -1,6 +1,7 @@
 // Мережа браузера: js-libp2p і WebRTC Direct (LC-5, NET-1, NET-5). Лише доставляє байти:
 // кому довіряти, вирішує ядро. Працює на сторінці, бо у воркері WebRTC немає.
 
+import './compat.ts'
 import { generateKeyPairFromSeed, publicKeyFromRaw } from '@libp2p/crypto/keys'
 import { identify } from '@libp2p/identify'
 import type { Connection, PeerId, Stream } from '@libp2p/interface'

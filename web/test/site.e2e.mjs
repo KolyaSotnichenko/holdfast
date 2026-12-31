@@ -115,6 +115,8 @@ try {
   const phone = async name => {
     const { userAgent, isMobile, ...device } = playwright.devices['Pixel 7']
     const context = await browser.newContext({ ...device, ...(engine === 'chromium' ? { userAgent, isMobile } : {}), locale: 'uk-UA' })
+    // Chrome до 119 і Safari до 17.4 цього не мають, а без заміни (compat.ts) не з'єднуються з хостами.
+    await context.addInitScript(() => { delete Promise.withResolvers })
     return await tab(context, name)
   }
   const tab = async (context, name) => {
