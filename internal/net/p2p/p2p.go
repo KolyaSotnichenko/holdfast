@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	stdnet "net"
 	"net/netip"
 	"slices"
 	"strings"
@@ -42,6 +43,7 @@ type Config struct {
 	Listen    []string // порожній у клієнта: він лише ініціює з'єднання (LC-5)
 	Announce  []string // додаткові адреси, наприклад зовнішня адреса за NAT
 	Bootstrap []string // адреси з /p2p/, через які вузол входить у DHT
+	PortMap   bool     // просити роутер відкрити порт через UPnP або NAT-PMP
 	BookPath  string   // файл адресної книги, порожній: лише в пам'яті
 
 	// Logf отримує події мережі, корисні для діагностики. Може бути nil.
@@ -61,6 +63,7 @@ type Transport struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	sockets sockets
 	finding chan struct{} // місткість це межа одночасних пошуків адрес
 
 	mu     sync.Mutex
@@ -113,7 +116,7 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 	opts := []libp2p.Option{
 		libp2p.Identity(key),
 		libp2p.Security(noise.ID, noise.New),
-		libp2p.QUICReuse(quicreuse.NewConnManager),
+		libp2p.QUICReuse(quicreuse.NewConnManager, quicreuse.OverrideListenUDP(t.sockets.listen)),
 		libp2p.Transport(libp2pquic.NewTransport),
 		libp2p.Transport(tcp.NewTCPTransport),
 		libp2p.Transport(libp2pwebrtc.New), // для браузерів (LC-5)
@@ -133,6 +136,9 @@ func New(cfg Config, handler func(from net.NodeID, raw []byte)) (_ *Transport, e
 		return nil, err
 	}
 	opts = append(opts, libp2p.ResourceManager(manager))
+	if cfg.PortMap {
+		opts = append(opts, libp2p.NATPortMap())
+	}
 	mode := dht.ModeServer
 	if len(cfg.Listen) == 0 {
 		opts = append(opts, libp2p.NoListenAddrs)
@@ -179,7 +185,35 @@ func (t *Transport) Close() error {
 		errs = append(errs, t.host.Close())
 	}
 	t.wg.Wait()
+	t.sockets.close()
 	return errors.Join(errs...)
+}
+
+// sockets пам'ятає сокети UDP. Після закриття вузла libp2p лишає їх відкритими до кінця процесу,
+// а застосунок, у якому вимкнули роздачу місця, працює далі.
+type sockets struct {
+	mu   sync.Mutex
+	open []io.Closer
+}
+
+func (s *sockets) listen(network string, addr *stdnet.UDPAddr) (stdnet.PacketConn, error) {
+	conn, err := stdnet.ListenUDP(network, addr)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.open = append(s.open, conn)
+	return conn, nil
+}
+
+func (s *sockets) close() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.open {
+		c.Close() // помилка означає, що libp2p уже закрила його сама
+	}
+	s.open = nil
 }
 
 // peerID переводить NodeID в ідентифікатор libp2p.
@@ -223,6 +257,9 @@ func parseAddrs(list []string) ([]peer.AddrInfo, error) {
 
 // Addrs повертає власні адреси разом із /p2p/ID. У клієнта їх немає.
 func (t *Transport) Addrs() []string { return fullAddrs(t.host.ID(), t.host.Addrs()) }
+
+// Public каже, чи є серед власних адрес така, що видима з інтернету: своя чи та, яку відкрив роутер.
+func (t *Transport) Public() bool { return slices.ContainsFunc(t.host.Addrs(), manet.IsPublicAddr) }
 
 // AddrsOf повертає відомі адреси вузла з адресної книги.
 func (t *Transport) AddrsOf(n net.NodeID) []string {

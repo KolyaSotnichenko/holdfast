@@ -4,25 +4,30 @@ const OPS = 'ops' // простір (32 байти) і операція, за п
 const DONE = 'done' // власні операції, які вже не треба надсилати
 const META = 'meta' // ключі й адресна книга
 
+/** Ключі не з бази: дані ззовні або нові щоразу. */
+export type Seeds = Record<'user' | 'node', Uint8Array> | 'temporary'
+
 export class Store {
   readonly #db: IDBDatabase
-  /** Ключі вкладки, яка лише читає: на диск вони не потрапляють. */
+  readonly #readonly: boolean
+  /** Ключі, які на диск не потрапляють: вкладки, що лише читає, або дані ззовні. */
   readonly #temporary: Map<string, Uint8Array> | undefined
 
-  private constructor (db: IDBDatabase, readonly: boolean) {
+  private constructor (db: IDBDatabase, readonly: boolean, seeds?: Seeds) {
     this.#db = db
-    this.#temporary = readonly ? new Map() : undefined
+    this.#readonly = readonly
+    if (seeds !== undefined || readonly) this.#temporary = new Map(seeds === undefined || seeds === 'temporary' ? [] : Object.entries(seeds))
   }
 
   /** readonly: базу зайняла інша вкладка. Читаємо записане й нічого не пишемо (SITE-9). */
-  static async open (name: string, readonly = false): Promise<Store> {
+  static async open (name: string, readonly = false, seeds?: Seeds): Promise<Store> {
     const request = indexedDB.open(name, 1)
     request.onupgradeneeded = () => {
       request.result.createObjectStore(OPS, { autoIncrement: true })
       request.result.createObjectStore(DONE)
       request.result.createObjectStore(META)
     }
-    return new Store(await wait(request), readonly)
+    return new Store(await wait(request), readonly, seeds)
   }
 
   async load (): Promise<{ records: Uint8Array[], done: Uint8Array[] }> {
@@ -36,7 +41,7 @@ export class Store {
 
   /** Записує все або нічого й чекає, доки дані опиняться на диску. */
   async commit (records: Uint8Array[], done: Uint8Array[]): Promise<void> {
-    if (this.#temporary !== undefined) return
+    if (this.#readonly) return
     const tx = this.#db.transaction([OPS, DONE], 'readwrite', { durability: 'strict' })
     for (const r of records) tx.objectStore(OPS).add(r)
     for (const id of done) tx.objectStore(DONE).put(id, id as BufferSource)
@@ -48,7 +53,7 @@ export class Store {
   }
 
   async set (key: string, value: unknown): Promise<void> {
-    if (this.#temporary !== undefined) return
+    if (this.#readonly) return
     const tx = this.#db.transaction(META, 'readwrite', { durability: 'strict' })
     tx.objectStore(META).put(value, key)
     await finished(tx)
@@ -59,8 +64,8 @@ export class Store {
     const saved = this.#temporary !== undefined ? this.#temporary.get(name) : await this.get<Uint8Array>(name)
     if (saved !== undefined) return saved
     const fresh = crypto.getRandomValues(new Uint8Array(32))
-    this.#temporary?.set(name, fresh)
-    await this.set(name, fresh)
+    if (this.#temporary !== undefined) this.#temporary.set(name, fresh)
+    else await this.set(name, fresh)
     return fresh
   }
 }

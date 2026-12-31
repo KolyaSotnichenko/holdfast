@@ -5,7 +5,7 @@ import '../dist/wasm_exec.js'
 import { type CoreApi, loadCore, unwrap } from './core.ts'
 import type { FromWorker, ToWorker } from './protocol.ts'
 import { RulesRunner } from './rules.ts'
-import { Store } from './store.ts'
+import { type Seeds, Store } from './store.ts'
 
 const scope = self as unknown as {
   postMessage: (m: FromWorker, transfer?: Transferable[]) => void
@@ -21,7 +21,7 @@ const crashed = (reason: string): void => { core = undefined; post({ crashed: re
 
 const methods: Record<string, (...args: any[]) => Promise<unknown>> = {
   /** Відкриває сховище. Якщо його зайняла інша вкладка, чекає або лише читає. */
-  async open (database: string, busy: 'wait' | 'read') {
+  async open (database: string, busy: 'wait' | 'read', seeds?: Seeds) {
     const lock = `holdfast:${database}`
     let readonly = false
     await new Promise<void>((resolve, reject) => {
@@ -33,7 +33,7 @@ const methods: Record<string, (...args: any[]) => Promise<unknown>> = {
         navigator.locks.request(lock, hold).catch(reject)
       }).catch(reject)
     })
-    store = await Store.open(database, readonly)
+    store = await Store.open(database, readonly, seeds)
     return { nodeSeed: await store.seed('node'), book: await store.get('book') ?? {} }
   },
 

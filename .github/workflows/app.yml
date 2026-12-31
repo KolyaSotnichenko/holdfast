@@ -1,0 +1,112 @@
+name: Застосунок
+
+# Збирає застосунок і перевіряє його на справжніх macOS і Android (тести T-GUI).
+on:
+  push:
+    branches: [main]
+    paths: &paths [app/**, cmd/holdfast-app/**, cmd/holdfast-web/**, internal/**, sdk/**, web/**, scripts/**, go.mod, package-lock.json, package.json, .github/workflows/app.yml]
+  pull_request:
+    paths: *paths
+  # Випуск: ті самі перевірки, а тоді чернетка на GitHub Releases із файлами для встановлення.
+  # Відкриває її для всіх власник репозиторію.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
+      - run: npm run build:app
+      - run: go vet ./cmd/holdfast-app ./internal/app
+      - run: go test ./internal/app
+      - run: node scripts/build-mac.mjs --test
+      - run: node app/test/mac.mjs
+        timeout-minutes: 10
+        env:
+          SHOTS: shots
+      - run: node scripts/build-mac.mjs
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: mac
+          path: |
+            app/dist/*.zip
+            shots
+          if-no-files-found: ignore
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts && node node_modules/esbuild/install.js
+      - run: npm run build:app
+      - run: node scripts/build-android.mjs --debug
+      - run: node scripts/build-android.mjs --unsigned
+      - run: npm install --no-save --ignore-scripts playwright@1.63.0
+      - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        timeout-minutes: 15
+        env:
+          SHOTS: shots
+        with:
+          api-level: 34
+          # Без сервісів Google: після першого запуску вони перезапускаються й убивають наш застосунок.
+          target: default
+          arch: x86_64
+          profile: pixel_7
+          disable-animations: true
+          script: node app/test/android.mjs
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android
+          path: |
+            app/dist/*.apk
+            app/dist/*.png
+            shots
+          if-no-files-found: ignore
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: [mac, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          path: files
+      # Ключа підпису Android тут немає навмисно: власник підписує APK у себе (docs/USAGE.md).
+      - run: |
+          cd files && mkdir out
+          cp $(find mac -name '*.zip') $(find android -name '*-unsigned.apk') out/
+          tag="app-v$(node -p 'require("../package.json").version')"
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Застосунок ${tag#app-v}" --notes "Файли для Android 8+ і macOS 13+. Як встановити: docs/USAGE.md." out/*
+        env:
+          GH_TOKEN: ${{ github.token }}

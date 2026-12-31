@@ -1,11 +1,13 @@
 // Чат Holdfast у браузері. Застосунок лише показує простір, усе інше робить SDK.
 import { type Entry, Holdfast, type SpaceView } from 'holdfast-sdk'
 import { insideApp, isApple } from './browser.ts'
-import { copy, h, iconButton, share, toast } from './dom.ts'
+import { copy, h, iconButton, pageWorker, share, toast } from './dom.ts'
 import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
 import { act, backButton, confirmed, errorLine, explain, onLeave, page, qrImage, root, show } from './screen.ts'
 import { create } from './start.ts'
+import { canShare, isApp, publicUrl, seeds } from './native.ts'
+import { sharingRow } from './sharing.ts'
 import { showPublish, showSite, sites } from './sites.ts'
 
 declare const WORKER: string
@@ -25,7 +27,7 @@ const settings = {
   setTitle (space: string, v: string): void { localStorage.setItem(`title:${space}`, v.trim().slice(0, 60)) }
 }
 
-const inApp = insideApp(window, navigator.userAgent, (navigator as { standalone?: boolean }).standalone === true)
+const inApp = !isApp && insideApp(window, navigator.userAgent, (navigator as { standalone?: boolean }).standalone === true)
 /** Посилання, за якими чати відкрито щойно: щоб перенести їх у звичайний браузер. */
 const links = new Map<string, string>()
 
@@ -36,7 +38,7 @@ function storageNotice (): HTMLElement {
     'Браузер не обіцяє зберігати дані цього сайту. Якщо довго його не відкривати, він може стерти ваш ключ і повідомлення з черги. ' +
     // На iOS сторінка з головного екрана має окреме сховище: порада додати її туди дала б нового користувача.
     (isApple(navigator.userAgent) ? 'Заходьте сюди хоча б раз на тиждень.' : 'Додайте сторінку на головний екран або в закладки.'))
-  void persistent.then(yes => { el.hidden = yes })
+  void persistent.then(yes => { el.hidden = yes || isApp })
   return el
 }
 
@@ -50,16 +52,17 @@ function showHome (): void {
   const error = errorLine()
   const open = h('button', { className: 'button main', type: 'submit' }, 'Відкрити')
   const form = h('form', { className: 'form', onsubmit: e => { e.preventDefault(); void act(open, error, async () => { await join(link.value) }) } },
-    h('label', { className: 'field' }, 'Посилання на чат', link), h('div', { className: 'row' }, open), error)
+    h('label', { className: 'field' }, 'Посилання на чат або сайт', link), h('div', { className: 'row' }, open), error)
   show(...page('Чати', iconButton('gear', 'Налаштування', showSettings),
     storageNotice(),
     chats.length === 0
       ? h('p', {}, 'Тут ще порожньо. Щоб потрапити в чат знайомих, попросіть у них запрошення: у чаті вони натискають «Запросити», потім «Надіслати запрошення». Відкрийте надіслане посилання, і все.')
       : list,
-    h('section', {}, h('h2', {}, 'Відкрити чат'), form),
+    h('section', {}, h('h2', {}, 'Відкрити за посиланням'), form),
     h('section', {}, h('h2', {}, 'Створити своє'),
       h('div', { className: 'row' }, h('button', { className: 'button', type: 'button', onclick: showCreate }, 'Створити чат'),
         h('button', { className: 'button', type: 'button', onclick: () => { showPublish(client, showHome) } }, 'Опублікувати сайт'))),
+    ...(canShare ? [h('section', {}, h('h2', {}, 'Цей комп\'ютер'), sharingRow(showHome))] : []),
     h('section', { hidden: own.length === 0 }, h('h2', {}, 'Мої сайти'), h('ul', { className: 'list' }, ...own.map(space => h('li', {},
       h('button', { className: 'chat', type: 'button', onclick: () => { showSite(client, showHome, space) } }, h('b', {}, sites.title(space)!))))))))
   const stops = chats.map(space => {
@@ -83,6 +86,8 @@ function showHome (): void {
 
 async function join (text: string): Promise<void> {
   // Приймаємо і саме посилання, і адресу сторінки з ним після #.
+  const site = /site\.html(#.+)$/s.exec(text.trim())
+  if (site !== null) { location.href = `./site.html${site[1]!}`; return }
   const code = text.trim().split('#').at(-1)!
   const space = await client.join(code)
   links.set(space, code)
@@ -123,7 +128,7 @@ function showSettings (): void {
 
 const keySection = (): HTMLElement => h('section', {}, h('h2', {}, 'Ваш ключ'),
   h('p', { className: 'key' }, client.user),
-  h('p', { className: 'hint' }, 'За ним вас упізнають у чатах. Секретна частина ключа лежить лише в цьому браузері, копії немає.'),
+  h('p', { className: 'hint' }, 'За ним вас упізнають у чатах. Секретна частина ключа лежить лише ' + (isApp ? 'у сховищі ключів цього пристрою' : 'в цьому браузері') + ', копії немає.'),
   h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(client.user) } }, 'Скопіювати ключ')))
 
 // --- Чат ---
@@ -168,7 +173,7 @@ function showChat (space: string): void {
   const items = h('ol', {})
   const log = h('div', { className: 'log', tabIndex: 0 }, items)
   const foot = h('div', {})
-  show(h('header', { className: 'bar' }, iconButton('back', 'До списку чатів', showHome),
+  show(h('header', { className: 'bar' }, backButton('До списку чатів', showHome),
     h('div', { className: 'title' }, h('h1', {}, settings.title(space)), status),
     iconButton('invite', 'Запросити', () => { showInvite(space, () => { showChat(space) }) }),
     iconButton('info', 'Про чат', () => { showDetails(space) })), notices, asks, log, foot)
@@ -282,7 +287,7 @@ function moveOut (space: string): HTMLElement | false {
   if (!inApp || code === undefined) return false
   const browser = isApple(navigator.userAgent) ? 'Safari' : 'звичайному браузері'
   return h('div', { className: 'notice' }, h('p', {}, `Краще відкрийте чат у ${browser}. Зараз він усередині іншого застосунку, і в ${browser} доступ довелося б просити знову.`),
-    h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(`${location.origin}${location.pathname}#${code}`) } }, 'Скопіювати посилання')),
+    h('div', { className: 'row' }, h('button', { className: 'button small', type: 'button', onclick: () => { void copy(publicUrl('', code)) } }, 'Скопіювати посилання')),
     h('p', {}, `Вставте його в адресний рядок. Або лишайтеся тут, якщо ${browser === 'Safari' ? 'Safari вам не потрібен' : 'так зручніше'}.`))
 }
 
@@ -319,7 +324,7 @@ function showInvite (space: string, back: () => void): void {
   const body = h('section', {}, h('p', {}, 'Готую посилання…'))
   const error = errorLine()
   show(...page('Запросити', backButton('Назад', back), body, error))
-  const url = (code: string): string => `${location.origin}${location.pathname}#${code}`
+  const url = (code: string): string => publicUrl('', code)
   const link = (text: string, label: string, ...more: Array<Node | string>): void => {
     body.replaceChildren(qrImage(text),
       h('div', { className: 'row' }, h('button', { className: 'button main', type: 'button', onclick: () => { void share(text) } }, label)), ...more)
@@ -491,7 +496,7 @@ let opened = ''
 
 /** Нова збірка (SITE-9c): якщо людина ще нічого не торкалася, вмикаємо її самі, інакше питаємо. */
 async function keepFresh (): Promise<void> {
-  if (!('serviceWorker' in navigator)) return
+  if (isApp || !('serviceWorker' in navigator)) return
   let touched = false
   for (const kind of ['pointerdown', 'keydown']) addEventListener(kind, () => { touched = true }, { once: true, capture: true })
   // Перша збірка в цьому браузері нікого не замінює.
@@ -539,8 +544,9 @@ async function main (): Promise<void> {
     return
   }
   client = await Holdfast.start({
-    worker: new Worker(WORKER),
+    worker: pageWorker(WORKER),
     core: CORE,
+    seeds: await seeds(),
     onWaiting: () => { splash('Чат відкрито в іншій вкладці. Закрийте її, і він продовжиться тут.') },
     onFailure: reason => {
       splash('Чат зупинився. Можливо, на пристрої закінчилося місце. Те, що вже збережено, не зникло.',

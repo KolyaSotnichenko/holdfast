@@ -159,10 +159,7 @@ func (n *netFlags) register(fs *flag.FlagSet) {
 	fs.Var(&n.bootstrap, "bootstrap", "адреса опорного вузла DHT із /p2p/ (можна повторювати)")
 }
 
-var defaultListen = list{
-	"/ip4/0.0.0.0/udp/4717/quic-v1", "/ip4/0.0.0.0/udp/4717/webrtc-direct", "/ip4/0.0.0.0/tcp/4717",
-	"/ip6/::/udp/4717/quic-v1", "/ip6/::/udp/4717/webrtc-direct", "/ip6/::/tcp/4717",
-}
+var defaultListen = node.ListenOn(node.DefaultPort)
 
 func (a app) run(ctx context.Context, args []string) error {
 	fs, dir := a.flags("run")

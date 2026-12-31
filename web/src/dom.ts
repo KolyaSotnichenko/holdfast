@@ -1,5 +1,7 @@
 // Дрібні помічники для DOM. Чужий текст потрапляє на сторінку лише як текстовий вузол.
 
+import { canShare, isApp, native } from './native.ts'
+
 type Child = Node | string | undefined | false
 
 export function h<K extends keyof HTMLElementTagNameMap> (
@@ -40,7 +42,7 @@ export function toast (text: string): void {
 
 export async function copy (text: string): Promise<void> {
   try {
-    await navigator.clipboard.writeText(text)
+    await (isApp ? native('copy', { text }) : navigator.clipboard.writeText(text))
     toast('Скопійовано')
   } catch {
     toast('Не вдалося скопіювати. Виділіть текст і скопіюйте вручну.')
@@ -48,10 +50,23 @@ export async function copy (text: string): Promise<void> {
 }
 
 export async function share (text: string): Promise<void> {
+  if (isApp && !canShare) { await native('share', { text }); return }
   if (navigator.share === undefined) { await copy(text); return }
   try {
     await navigator.share(text.startsWith('https://') ? { url: text } : { text })
   } catch (err) {
     if ((err as Error).name !== 'AbortError') await copy(text)
   }
+}
+
+/**
+ * Воркер, який гине разом зі сторінкою. Safari і WKWebView тримають сторінку, з якої пішли,
+ * готовою до повернення, і її воркер далі займав би сховище: наступна сторінка вирішила б, що
+ * чат відкрито в іншій вкладці. Коли до такої сторінки повернулися, вона починає спочатку.
+ */
+export function pageWorker (url: string): Worker {
+  const worker = new Worker(url)
+  addEventListener('pagehide', () => { worker.terminate() })
+  addEventListener('pageshow', e => { if (e.persisted) location.reload() })
+  return worker
 }
