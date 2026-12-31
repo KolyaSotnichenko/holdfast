@@ -233,7 +233,7 @@ func (c *Client) Link(space core.ID) (string, error) {
 	return link.EncodeSpace(space, addrs), err
 }
 
-// discover шукає в DHT хости просторів, у яких ніхто не відповідає (LC-3b).
+// discover шукає в DHT хости просторів, які ніхто з відомих хостів не віддає (LC-3b).
 func (c *Client) discover() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -250,7 +250,7 @@ func (c *Client) discover() {
 		var lost []core.ID
 		c.Do(func(r *replica.Client) error {
 			for _, id := range r.Spaces() {
-				if !r.Reachable(id) {
+				if r.Lost(id) {
 					lost = append(lost, id)
 				}
 			}

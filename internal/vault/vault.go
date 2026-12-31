@@ -5,6 +5,7 @@ import (
 	"crypto/hpke"
 	"errors"
 	"io"
+	"maps"
 	"slices"
 
 	"golang.org/x/crypto/chacha20poly1305"
@@ -35,6 +36,7 @@ type epoch struct {
 	prev  []core.Envelope
 	key   *core.SpaceKey          // nil, доки не розшифровано
 	to    map[core.PublicKey]bool // кому передано
+	has   map[core.PublicKey]bool // хто може його мати: to і всі, хто дістане його з новішого ключа
 }
 
 type box struct {
@@ -64,7 +66,7 @@ func (v *Vault) update() {
 		}
 		fresh = true
 		if k.Check != nil {
-			v.epochs[id] = &epoch{check: *k.Check, prev: k.Prev, to: map[core.PublicKey]bool{}}
+			v.epochs[id] = &epoch{check: *k.Check, prev: k.Prev, to: map[core.PublicKey]bool{}, has: map[core.PublicKey]bool{}}
 			v.order = append(v.order, id)
 		}
 		for _, b := range k.Boxes {
@@ -83,7 +85,7 @@ func (v *Vault) update() {
 		if e == nil || b.done {
 			continue // операція з цим ключем може бути паралельною і ще надійти
 		}
-		b.done, e.to[b.To] = true, true
+		b.done, e.to[b.To], e.has[b.To] = true, true, true
 		if b.To == v.self && e.key == nil {
 			if raw, err := openBox(v.key, context(domainBox, v.g.Space(), b.To), b.CT); err == nil {
 				e.learn(raw)
@@ -102,6 +104,19 @@ func (v *Vault) update() {
 					if raw, err := open(*e.key, p, context(domainPrev, v.g.Space(), p.Key)); err == nil {
 						again = old.learn(raw) || again
 					}
+				}
+			}
+		}
+	}
+	// Хто має новіший ключ, той дістане й попередні, навіть якщо скриньки з ними не отримував.
+	for again := true; again; {
+		again = false
+		for _, id := range slices.Backward(v.order) {
+			for _, p := range v.epochs[id].prev {
+				if old := v.epochs[p.Key]; old != nil {
+					before := len(old.has)
+					maps.Copy(old.has, v.epochs[id].has)
+					again = again || len(old.has) > before
 				}
 			}
 		}
@@ -132,7 +147,7 @@ func (v *Vault) current() (id core.ID, clean bool) {
 			continue
 		}
 		ok := true
-		for to := range e.to {
+		for to := range e.has {
 			ok = ok && may[to]
 		}
 		if ok || !clean {

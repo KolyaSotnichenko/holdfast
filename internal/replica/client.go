@@ -311,6 +311,15 @@ func (c *Client) reachable(sp *opened) bool {
 	return slices.ContainsFunc(c.view.active(sp.Graph()), func(n net.NodeID) bool { return c.view.status(n) == Alive })
 }
 
+// Lost каже, що в чинному пулі простір узяти ніде: активні хости мовчать або не віддають його
+// нам. Тоді хости шукають деінде (LC-3b).
+func (c *Client) Lost(id core.ID) bool {
+	sp := c.spaces[id]
+	return sp == nil || sp.Graph() == nil || c.lost(sp)
+}
+
+func (c *Client) lost(sp *opened) bool { return !c.reachable(sp) || sp.refused == net.CodeNoAccess }
+
 // Unreliable каже, чи провалив хост останній аудит.
 func (c *Client) Unreliable(space core.ID, host net.NodeID) bool {
 	return c.view.unreliable[hostSpace{host, space}]
@@ -568,7 +577,7 @@ func (c *Client) beat() {
 			if lacking = slices.ContainsFunc(active, func(n net.NodeID) bool { return c.view.status(n) != Alive }); lacking {
 				hosts = uniqueExcept(append(hosts, c.view.eligible(sp.Graph())...), c.self)
 			}
-			if !c.reachable(sp) {
+			if c.lost(sp) {
 				hosts = uniqueExcept(append(hosts, sp.known...), c.self)
 			}
 		}

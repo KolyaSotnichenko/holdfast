@@ -396,6 +396,14 @@ func chaosIn(seed uint64, private bool) ChaosResult {
 	for _, n := range w.nodes {
 		w.Start(n)
 	}
+	if private {
+		// Хто впав, не встигнувши нічого отримати, відкриває посилання ще раз.
+		for _, n := range append(slices.Clone(writers[1:]), admin) {
+			if n.Client().Space(c.Space) == nil {
+				n.Client().Open(c.Space, []net.NodeID{c.Hosts[0].ID, c.Hosts[1].ID, c.Hosts[2].ID, c.Hosts[3].ID, c.Hosts[4].ID})
+			}
+		}
+	}
 	w.Net.Loss = min(w.Net.Loss, 0.05)
 	w.Run(2*w.Conf.Down + w.Conf.Surplus + 30*time.Minute)
 	res.Saved, res.Lost, res.Trace = w.Check.Saved(), w.Check.Lost(), w.Trace()

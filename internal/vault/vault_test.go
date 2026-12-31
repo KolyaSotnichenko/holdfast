@@ -207,3 +207,28 @@ func TestNewcomerReadsHistoryThroughChain(t *testing.T) {
 		}
 	}
 }
+
+// T-PRIV-9 (PRIV-3): старий ключ не чистий, якщо відкликаний міг дістати його з новішого. Тут
+// Оля не має скриньки з першим ключем, але він лежить усередині другого.
+func TestPRIV9OldKeyInsideNewerIsNotClean(t *testing.T) {
+	s := newSpace(t)
+	owner, boris, olya := testKey(1), testKey(2), testKey(3)
+	s.role(core.PublicKeyOf(boris), core.RoleWriter)
+	s.share(owner)
+	s.role(core.PublicKeyOf(boris), "")
+	s.role(core.PublicKeyOf(olya), core.RoleWriter)
+	s.share(owner)
+	s.role(core.PublicKeyOf(boris), core.RoleWriter)
+	s.share(owner)
+	s.role(core.PublicKeyOf(olya), "")
+	if n := s.share(owner); n != 1 {
+		t.Errorf("%d operations after the revocation, want a new key", n)
+	}
+	op := s.add(owner, core.KindData, seal(t, s.vault(owner), "після Олі"))
+	if _, err := s.vault(olya).Open(op); !errors.Is(err, ErrNoKey) {
+		t.Errorf("a revoked member opens a new record: %v", err)
+	}
+	if text, err := s.vault(boris).Open(op); err != nil || string(text) != "після Олі" {
+		t.Errorf("a member reads %q, %v", text, err)
+	}
+}
