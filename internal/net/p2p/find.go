@@ -150,6 +150,25 @@ func (t *Transport) askNeighbours(id peer.ID) []ma.Multiaddr {
 	return ma.Unique(found)
 }
 
+// Acquainted питає вузли nodes, чи кожен із них знає адреси всіх вузлів pool, крім себе
+// (NET-5a). З ким зараз немає зв'язку, той не рахується.
+func (t *Transport) Acquainted(nodes, pool []net.NodeID) bool {
+	ctx, cancel := context.WithTimeout(t.ctx, askTimeout)
+	defer cancel()
+	for _, n := range nodes {
+		neighbour, err := peerID(n)
+		if err != nil || !t.Connected(n) {
+			return false
+		}
+		for _, other := range pool {
+			if id, err := peerID(other); other != n && (err != nil || len(t.ask(ctx, neighbour, id)) == 0) {
+				return false
+			}
+		}
+	}
+	return len(nodes) > 0
+}
+
 func (t *Transport) ask(ctx context.Context, neighbour, id peer.ID) []ma.Multiaddr {
 	node, ok := nodeID(id)
 	if !ok {

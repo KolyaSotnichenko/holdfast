@@ -308,7 +308,7 @@ func (p *publisher) wait(ctx context.Context) error {
 				saved = true
 				fmt.Fprintf(p.err, "Збережено за %.1f с.\n", time.Since(start).Seconds())
 			}
-			if p.client.Introduced() {
+			if p.client.Introduced(p.space) {
 				return nil
 			}
 			if time.Since(told) > time.Second && status.Want > 1 {

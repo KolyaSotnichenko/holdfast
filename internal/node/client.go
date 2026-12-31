@@ -134,14 +134,24 @@ func (c *Client) AddHosts(space core.ID, codes []string) error {
 	})
 }
 
-// Introduced каже, що хости нового пулу вже мали час дізнатися адреси одне одного
-// (NET-5a). Раніше завершувати роботу не варто: запасний хост ніхто б не знайшов.
-func (c *Client) Introduced() (ok bool) {
-	c.Do(func(*replica.Client) error {
-		ok = time.Since(c.pooled) > c.opts.Replica.Heartbeat*5/4
+// Introduced каже, що активні хости нового пулу вже знають адреси решти або що чекати
+// далі марно (NET-5a). Раніше завершувати роботу не варто: запасний хост ніхто б не
+// знайшов.
+func (c *Client) Introduced(space core.ID) bool {
+	var active, pool []net.NodeID
+	late := true
+	c.Do(func(r *replica.Client) error {
+		late = time.Since(c.pooled) > 3*c.opts.Replica.Heartbeat
+		st, _ := r.Status(space)
+		active = st.Active
+		if sp := r.Space(space); sp != nil && sp.Graph() != nil {
+			for _, g := range sp.Graph().Pool() {
+				pool = append(pool, g.Host())
+			}
+		}
 		return nil
 	})
-	return ok
+	return late || c.net.Acquainted(active, pool)
 }
 
 // DropHost прибирає хост із пулу.
