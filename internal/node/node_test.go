@@ -103,6 +103,40 @@ func (c *Client) has(space, op core.ID) (ok bool) {
 	return ok
 }
 
+// T-NET-5a: щойно Introduced дозволив клієнтові піти, кожен активний хост уже знає адресу
+// запасного. Heartbeat хостів тут довгий, тож покладатися на нього не можна.
+func TestNET5aHostsMeetBeforeTheAuthorLeaves(t *testing.T) {
+	var hosts []*Host
+	for range 4 {
+		opts := options(t, t.TempDir(), nil)
+		opts.Replica = replica.DefaultConfig
+		h, err := OpenHost(opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.Close() })
+		hosts = append(hosts, h)
+	}
+	c := startClient(t, t.TempDir(), nil)
+	id := newSpace(t, c, 3, 2, hosts...)
+	start := time.Now()
+	until(t, "hosts introduced", func() bool { return c.Introduced(id) })
+	took := time.Since(start)
+	c.Close()
+	if limit := 3 * c.opts.Replica.Heartbeat; took >= limit {
+		t.Errorf("left after the limit of %s, not when the hosts met", limit)
+	}
+	for _, h := range hosts {
+		var active bool
+		h.loop.do(func() { active = h.host.Space(id) != nil })
+		for _, other := range hosts {
+			if active && other != h && len(h.net.AddrsOf(other.ID())) == 0 {
+				t.Errorf("host %s does not know where %s is", h.ID(), other.ID())
+			}
+		}
+	}
+}
+
 // T-NET-2 (NET-3, REP-6a): самозванець оголошує себе в DHT хостом простору й охоче
 // підписує квитанції. Клієнт бачить його серед підказок, але хостом не вважає.
 func TestNET2ForgedDHTRecord(t *testing.T) {

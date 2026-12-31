@@ -290,7 +290,7 @@ func (h *Host) handleOps(from net.NodeID, m *net.Ops) {
 		}
 	}
 	if g := sp.Graph(); g != nil && !samePool(pool, g.Pool()) {
-		h.watchPools()
+		h.pingAll() // знайомимося одразу, доки той, хто створив пул, на зв'язку (NET-5a)
 		h.review(sp)
 	}
 }
