@@ -15,8 +15,10 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/chat"
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 	"github.com/KolyaSotnichenko/holdfast/internal/link"
+	"github.com/KolyaSotnichenko/holdfast/internal/net"
 	"github.com/KolyaSotnichenko/holdfast/internal/node"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
+	"github.com/KolyaSotnichenko/holdfast/internal/vault"
 )
 
 const chatHelp = `Пишіть повідомлення й натискайте Enter. Команди:
@@ -66,6 +68,7 @@ func (a app) chat(ctx context.Context, args []string) error {
 	history := fs.Int("history", 50, "скільки старих повідомлень показати, -1 усі")
 	var bootstrap, hosts list
 	var rulesFile string
+	var plain bool
 	fs.Var(&bootstrap, "bootstrap", "адреса опорного вузла DHT із /p2p/ (можна повторювати)")
 	m := core.Manifest{}
 	nargs := 1
@@ -75,7 +78,8 @@ func (a app) chat(ctx context.Context, args []string) error {
 		fs.Uint64Var(&m.R, "copies", 3, "скільки копій тримати")
 		fs.Uint64Var(&m.W, "receipts", 2, "скільки хостів мають підтвердити запис, щоб показати «збережено»")
 		fs.StringVar(&rulesFile, "rules", "", "файл .wasm із правилами: які повідомлення хости приймають")
-		fs.BoolVar(&m.Open, "open", false, "дозволити писати всім, хто має посилання")
+		fs.BoolVar(&m.Open, "open", false, "дозволити писати всім, хто має посилання. Такий чат не шифрується")
+		fs.BoolVar(&plain, "plain", false, "не шифрувати: читати зможе кожен, хто має посилання, і власники хостів")
 	}
 	if err := parse(fs, args, nargs); err != nil {
 		return err
@@ -84,6 +88,8 @@ func (a app) chat(ctx context.Context, args []string) error {
 		return fmt.Errorf("need 1 <= receipts <= copies <= %d", core.MaxPool)
 	}
 
+	// Ключ відкритого чату не було б від кого отримати, а правила бачили б лише шифр.
+	m.Private = sub == "create" && !m.Open && !plain && rulesFile == ""
 	var module []byte
 	if rulesFile != "" {
 		var err error
@@ -106,6 +112,9 @@ func (a app) chat(ctx context.Context, args []string) error {
 		s.space, err = client.Create(m, module, hosts)
 		if err == nil && uint64(len(hosts)) < m.R {
 			s.info("Хостів %d, а копій потрібно %d: чат працюватиме, але без запасу.", len(hosts), m.R)
+		}
+		if err == nil && !m.Private {
+			s.info("Чат не зашифровано: його може прочитати кожен, хто має посилання, і власники хостів.")
 		}
 	case "join":
 		s.space, err = client.Join(fs.Arg(0))
@@ -171,15 +180,20 @@ type session struct {
 	invite string // запрошення, за яким ще треба попросити доступ
 
 	// Далі лише для горутини run.
-	loaded   bool
-	shown    map[core.ID]bool
-	mine     map[core.ID]*own // ще не збережені
-	unsaved  int              // операцій у черзі без W квитанцій, зокрема створення чату
-	degraded bool
-	behind   map[core.PublicKey]bool // про ці хости вже попередили (LC-3)
-	lacking  time.Time               // відколи повних копій менше за R; нуль, якщо вистачає
-	copying  bool                    // про брак копій уже сказано
-	asked    map[core.ID]bool        // про ці прохання вже сказано
+	loaded      bool
+	shown       map[core.ID]bool
+	mine        map[core.ID]*own // ще не збережені
+	unsaved     int              // операцій у черзі без W квитанцій, зокрема створення чату
+	degraded    bool
+	behind      map[core.PublicKey]bool // про ці хости вже попередили (LC-3)
+	lacking     time.Time               // відколи повних копій менше за R; нуль, якщо вистачає
+	copying     bool                    // про брак копій уже сказано
+	asked       map[core.ID]bool        // про ці прохання вже сказано
+	locked      int                     // повідомлень, до яких немає ключа
+	lockedShown bool
+	refused     net.Code  // остання відмова хоста
+	barred      time.Time // відколи хост не віддає чату
+	barredShown bool
 }
 
 func (s *session) info(format string, args ...any) { fmt.Fprintf(s.out, "· "+format+"\n", args...) }
@@ -273,16 +287,20 @@ func (s *session) refresh() error {
 	loaded, mayWrite := false, false
 	err := s.client.Do(func(r *replica.Client) error {
 		sp := r.Space(s.space)
+		_, s.refused = r.Status(s.space)
 		if sp == nil || sp.Graph() == nil || !s.loaded && sp.Syncing() {
 			return nil
 		}
 		loaded = true
-		lines = messages(sp.Graph())
+		lines, s.locked = messages(r, sp.Graph())
 		{
 			g := sp.Graph()
 			mayWrite = g.MayWrite(s.client.User())
 			if role := g.Role(s.client.User()); role == core.RoleOwner || role == core.RoleAdmin {
 				requests = g.Requests(g.Effective())
+				for i := range requests {
+					requests[i].Name = r.Name(s.space, requests[i].JoinRequest)
+				}
 			}
 		}
 		status, _ = r.Status(s.space)
@@ -299,6 +317,7 @@ func (s *session) refresh() error {
 		return nil
 	})
 	if err != nil || !loaded {
+		s.reportLocked()
 		return err
 	}
 	if !s.loaded {
@@ -351,9 +370,27 @@ func (s *session) refresh() error {
 	if s.invite != "" {
 		s.ask(mayWrite)
 	}
+	s.reportLocked()
 	s.reportCopies(status)
 	s.reportBehind(status)
 	return nil
+}
+
+// reportLocked каже, що є повідомлення, до яких немає ключа (PRIV-2).
+func (s *session) reportLocked() {
+	if s.locked > 0 && !s.lockedShown {
+		s.info("Чат зашифровано. Повідомлень, які ви поки не можете прочитати: %d. Вони з'являться, щойно власник вас упустить.", s.locked)
+	}
+	s.lockedShown = s.locked > 0
+	// Перша відмова звичайна: доки простір не відкрито, невідомо, що він приватний.
+	if s.refused != net.CodeNoAccess {
+		s.barred, s.barredShown = time.Time{}, false
+	} else if s.barred.IsZero() {
+		s.barred = time.Now()
+	} else if !s.barredShown && time.Since(s.barred) > slowSave {
+		s.barredShown = true
+		s.info("Хост не віддає вам цей чат: вас ще не впустили, запрошення вимкнули або доступ забрали.")
+	}
 }
 
 // ask просить доступ за запрошенням, з яким відкрили чат (ACL-10).
@@ -417,15 +454,20 @@ func shorten(s string) string {
 	return string(r)
 }
 
-// messages повертає чинні повідомлення в канонічному порядку (OP-9).
-func messages(g *core.Graph) []line {
-	var out []line
+// messages повертає чинні повідомлення в канонічному порядку (OP-9) і скільки з них
+// прочитати не можна, бо немає ключа.
+func messages(r *replica.Client, g *core.Graph) (out []line, locked int) {
 	for _, id := range g.Effective() {
 		op := g.Get(id)
 		if op.Kind() != core.KindData {
 			continue
 		}
-		m, err := chat.Decode(op.Payload())
+		payload, err := r.Read(op)
+		if errors.Is(err, vault.ErrNoKey) {
+			locked++
+			continue
+		}
+		m, err := chat.Decode(payload)
 		if err != nil {
 			m = chat.Message{Text: "[повідомлення невідомого формату]", Time: time.Unix(0, 0)}
 		}
@@ -437,7 +479,7 @@ func messages(g *core.Graph) []line {
 		out = append(out, line{id: id,
 			text: fmt.Sprintf("%s [%s] %s", m.Time.Format("02.01 15:04"), author, chat.Printable(m.Text))})
 	}
-	return out
+	return out, locked
 }
 
 // handle виконує введений рядок.
@@ -456,6 +498,14 @@ func (s *session) handle(input string) (quit bool) {
 	case cmd == "/key":
 		s.info("%s", s.client.User())
 	case cmd == "/invite":
+		if s.private() {
+			var invite string
+			if invite, err = s.client.Invite(s.space); err == nil {
+				s.info("Запрошення: %s", invite)
+				s.info("За ним людина просить доступ, а ви відповідаєте /allow. Після цього вона прочитає всю історію. Публічно його не викладайте.")
+			}
+			break
+		}
 		var link string
 		if link, err = s.client.Link(s.space); err == nil {
 			s.info("Посилання: %s", link)
@@ -488,7 +538,7 @@ func (s *session) handle(input string) (quit bool) {
 		}
 	case cmd == "/history":
 		var lines []line
-		err = s.client.Do(func(r *replica.Client) error { lines = messages(r.Space(s.space).Graph()); return nil })
+		err = s.client.Do(func(r *replica.Client) error { lines, _ = messages(r, r.Space(s.space).Graph()); return nil })
 		for _, l := range lines {
 			fmt.Fprintln(s.out, l.text)
 		}
@@ -496,6 +546,8 @@ func (s *session) handle(input string) (quit bool) {
 		s.info("Немає команди %s. Допомога: /help", cmd)
 	}
 	switch {
+	case errors.Is(err, vault.ErrNoKey):
+		s.info("Ключа до цього чату ще немає. Він надійде, щойно власник або адмін буде на зв'язку.")
 	case errors.Is(err, core.ErrForbidden):
 		s.info("У вас немає на це права. Попросіть власника виконати: /allow %s", s.client.User())
 	case errors.Is(err, core.ErrRejected):
@@ -504,6 +556,12 @@ func (s *session) handle(input string) (quit bool) {
 		s.info("Не вдалося: %v", err)
 	}
 	return false
+}
+
+// private каже, чи зашифровано чат.
+func (s *session) private() (yes bool) {
+	s.client.Do(func(r *replica.Client) error { yes = r.Space(s.space).Graph().Manifest().Private; return nil })
+	return yes
 }
 
 func (s *session) say(text string) error {

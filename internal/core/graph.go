@@ -311,6 +311,9 @@ func (g *Graph) insert(op *Op) error {
 	if err := g.authorize(op, n.before); err != nil {
 		return err
 	}
+	if err := g.checkForm(op); err != nil {
+		return err
+	}
 	n.rulesAfter = g.unionRules(rules)
 	switch op.Kind() {
 	case KindRules:

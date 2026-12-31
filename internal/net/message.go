@@ -45,6 +45,14 @@ type Heads struct {
 	Reply  bool // це відповідь, на неї не відповідають
 }
 
+// Access доводить хосту, що ключ Key дозволив відправникові читати приватний простір
+// (PRIV-5a).
+type Access struct {
+	Space core.ID
+	Key   core.PublicKey
+	Sig   [64]byte
+}
+
 // Pull просить операції, які не є предками Have (SYNC-1).
 type Pull struct {
 	Space core.ID
@@ -72,6 +80,7 @@ const (
 	CodeNotHeld   Code = "NOT_HELD"   // REP-6b
 	CodeQuota     Code = "QUOTA"      // HOST-6
 	CodeInvalid   Code = "INVALID"    // SYNC-2
+	CodeNoAccess  Code = "NO_ACCESS"  // PRIV-5
 )
 
 // Refuse каже, що операцію не збережено. Нульовий Op означає весь простір.
@@ -116,6 +125,7 @@ func (*Challenge) Protocol() Protocol { return ProtoAudit }
 func (*Proof) Protocol() Protocol     { return ProtoAudit }
 func (*Ask) Protocol() Protocol       { return ProtoConsent }
 func (*Offer) Protocol() Protocol     { return ProtoConsent }
+func (*Access) Protocol() Protocol    { return ProtoSync } // той самий потік, що й Heads: прийде раніше за них
 
 func (*Ping) Name() string      { return "ping" }
 func (*Pong) Name() string      { return "pong" }
@@ -127,6 +137,7 @@ func (*Challenge) Name() string { return "challenge" }
 func (*Proof) Name() string     { return "proof" }
 func (*Ask) Name() string       { return "ask" }
 func (*Offer) Name() string     { return "offer" }
+func (*Access) Name() string    { return "access" }
 
 func (m *Ops) Name() string {
 	switch {
@@ -150,6 +161,7 @@ func (*Challenge) tag() uint64 { return 8 }
 func (*Proof) tag() uint64     { return 9 }
 func (*Ask) tag() uint64       { return 10 }
 func (*Offer) tag() uint64     { return 11 }
+func (*Access) tag() uint64    { return 12 }
 
 func (m *Ping) code(c *codec) { m.State.code(c) }
 func (m *Pong) code(c *codec) { m.State.code(c) }
@@ -201,6 +213,12 @@ func (m *Proof) code(c *codec) {
 	c.bool(&m.Promise)
 }
 
+func (m *Access) code(c *codec) {
+	c.fixed(m.Space[:])
+	c.fixed(m.Key[:])
+	c.fixed(m.Sig[:])
+}
+
 func (m *Ask) code(c *codec)   { c.fixed(m.Owner[:]) }
 func (m *Offer) code(c *codec) { c.blob(&m.Grant) }
 
@@ -238,6 +256,8 @@ func Decode(raw []byte) (Message, error) {
 		m = new(Ask)
 	case 11:
 		m = new(Offer)
+	case 12:
+		m = new(Access)
 	default:
 		return nil, fmt.Errorf("%w: type %d", ErrMessage, tag)
 	}
@@ -257,7 +277,7 @@ func ProtocolOf(raw []byte) Protocol {
 		return ""
 	case tag == 1 || tag == 2:
 		return ProtoHost
-	case tag >= 3 && tag <= 5:
+	case tag >= 3 && tag <= 5 || tag == 12:
 		return ProtoSync
 	case tag == 6 || tag == 7:
 		return ProtoStore

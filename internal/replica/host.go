@@ -40,6 +40,7 @@ type held struct {
 	*sync.Space
 	waiters   map[core.ID]map[net.NodeID]bool // хто чекає на квитанцію
 	subs      map[net.NodeID]time.Time        // коли востаннє надсилав голови
+	readers   map[net.NodeID][]core.PublicKey // хто довів доступ до приватного простору
 	active    []net.NodeID                    // останній відомий активний набір
 	announced time.Time
 	rounds    rounds
@@ -81,7 +82,8 @@ func NewHost(key ed25519.PrivateKey, cfg Config, env sync.Env, consents *Consent
 
 func (h *Host) newHeld(id core.ID) *held {
 	return &held{Space: sync.NewSpace(id, h.cfg.Sync, h.env, h.com, (*hostHandler)(h)),
-		waiters: map[core.ID]map[net.NodeID]bool{}, subs: map[net.NodeID]time.Time{}, audited: h.env.Clock.Now()}
+		waiters: map[core.ID]map[net.NodeID]bool{}, subs: map[net.NodeID]time.Time{},
+		readers: map[net.NodeID][]core.PublicKey{}, audited: h.env.Clock.Now()}
 }
 
 // Start запускає heartbeat.
@@ -194,7 +196,9 @@ func (h *Host) Handle(from net.NodeID, raw []byte) {
 	case *net.Heads:
 		h.handleHeads(from, m)
 	case *net.Pull:
-		if sp := h.spaces[m.Space]; sp != nil {
+		if sp := h.spaces[m.Space]; sp != nil && !h.mayRead(sp, from) {
+			h.refuseAccess(m.Space, from)
+		} else if sp != nil {
 			sp.HandlePull(from, m)
 		} else {
 			h.env.Send(from, &net.Ops{Space: m.Space, Seq: m.Seq})
@@ -203,6 +207,8 @@ func (h *Host) Handle(from net.NodeID, raw []byte) {
 		h.handleOps(from, m)
 	case *net.Challenge:
 		h.handleChallenge(from, m)
+	case *net.Access:
+		h.handleAccess(from, m)
 	case *net.Ask:
 		h.handleAsk(from, m)
 	case *net.Proof:
@@ -249,7 +255,12 @@ func (h *Host) handleHeads(from net.NodeID, m *net.Heads) {
 	if _, known := sp.subs[from]; known || len(sp.subs) < maxSubs {
 		sp.subs[from] = h.env.Clock.Now()
 	}
-	sp.HandleHeads(from, m)
+	may := h.mayRead(sp, from)
+	if !may && !m.Reply {
+		h.refuseAccess(m.Space, from)
+	}
+	// Те, чого бракує нам, беремо в будь-кого: можливо, запису про його права ми ще не бачили.
+	sp.HandleHeads(from, m, may)
 	h.view.claimed(from, sp.Space, m.Heads, sp.rounds)
 }
 
@@ -519,7 +530,9 @@ func (hh *hostHandler) Accepted(s *sync.Space, op *core.Op, from net.NodeID) {
 		to = h.view.active(g)
 	}
 	for n := range sp.subs {
-		if !slices.Contains(pool, n) {
+		// Про втрату доступу людина має дізнатися: це останнє, що ми їй надсилаємо.
+		about, ok := op.Subject()
+		if !slices.Contains(pool, n) && (h.mayRead(sp, n) || ok && slices.Contains(sp.readers[n], about)) {
 			to = append(to, n)
 		}
 	}

@@ -23,6 +23,7 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/site"
 	"github.com/KolyaSotnichenko/holdfast/internal/store"
 	"github.com/KolyaSotnichenko/holdfast/internal/sync"
+	"github.com/KolyaSotnichenko/holdfast/internal/vault"
 )
 
 func main() {
@@ -64,7 +65,7 @@ func errorCode(err error) string {
 		"forbidden": core.ErrForbidden, "rejected": core.ErrRejected, "bad_rules": core.ErrBadRules,
 		"bad_module": rules.ErrModule, "too_large": core.ErrPayloadTooLarge, "bad_code": link.ErrBadCode,
 		"few_hosts": replica.ErrFewHosts, "foreign_grant": replica.ErrForeignGrant, "unknown_space": replica.ErrUnknownSpace,
-		"bad_name": core.ErrBadJoin, "bad_site": site.ErrSite,
+		"bad_name": core.ErrBadJoin, "no_key": vault.ErrNoKey, "bad_site": site.ErrSite,
 	} {
 		if errors.Is(err, target) {
 			return code
@@ -324,6 +325,7 @@ func (a *app) join(args []js.Value) (any, error) {
 	}
 	if guest != nil {
 		a.guests[id] = guest
+		a.client.SetGuest(id, guest)
 	}
 	a.client.Open(id, nodes)
 	return map[string]any{"space": id.String()}, nil
@@ -357,14 +359,15 @@ func (a *app) readCodes(args []js.Value) (any, error) {
 	return map[string]any{"addrs": texts(addrs), "hosts": toList(given, func(g *core.Grant) any { return g.Host().String() })}, nil
 }
 
-// create({copies, receipts, open, module, hosts}).
+// create({copies, receipts, open, private, module, hosts}).
 func (a *app) create(args []js.Value) (any, error) {
 	o := args[0]
 	given, _, err := grants(o.Get("hosts"))
 	if err != nil {
 		return nil, err
 	}
-	m := core.Manifest{R: uint64(o.Get("copies").Int()), W: uint64(o.Get("receipts").Int()), Open: o.Get("open").Bool()}
+	m := core.Manifest{R: uint64(o.Get("copies").Int()), W: uint64(o.Get("receipts").Int()), Open: o.Get("open").Bool(),
+		Private: o.Get("private").Bool()}
 	if m.W < 1 || m.W > m.R || m.R > core.MaxPool {
 		return nil, core.ErrBadManifest
 	}
@@ -523,6 +526,9 @@ type spaceView struct {
 	Role     string   `json:"role"`
 	CanWrite bool     `json:"canWrite"`
 	Open     bool     `json:"open"`
+	Private  bool     `json:"private"`
+	HasKey   bool     `json:"hasKey"` // у приватному просторі: чи передали людині ключ
+	Locked   int      `json:"locked"` // записів, які поки не розшифрувати
 	Receipts uint64   `json:"receipts"`
 	Rules    bool     `json:"rules"`
 	Unsaved  []string `json:"unsaved"`
@@ -596,17 +602,19 @@ func (a *app) view(args []js.Value) (any, error) {
 	v := spaceView{Records: []record{}, Hosts: []host{}, Members: []member{}, Unsaved: []string{}, Behind: []string{}, Active: []string{},
 		Requests: []request{}}
 	g := sp.Graph()
+	st, refused := a.client.Status(id)
+	v.Refused = string(refused)
 	if g == nil {
 		return encode(v)
 	}
 	m := g.Manifest()
-	st, refused := a.client.Status(id)
 	v.Ready = a.isReady(sp)
 	v.Owner, v.Open, v.Receipts, v.Rules = m.Owner.String(), m.Open, m.W, len(g.Rules()) > 0
+	v.Private, v.HasKey = m.Private, a.client.HasKey(id)
 	v.Role, v.CanWrite = string(g.Role(a.user)), g.MayWrite(a.user)
 	v.Unsaved, v.Active, v.Behind = hexes(a.client.Unsaved(id)), hexes(st.Active), hexes(st.Behind)
 	v.Degraded, v.Copies, v.Want = st.Degraded, st.Copies, st.Want
-	v.Online, v.Refused = a.client.Reachable(id), string(refused)
+	v.Online = a.client.Reachable(id)
 	for _, grant := range g.Pool() {
 		h := host{ID: grant.Host().String()}
 		for _, n := range st.Active {
@@ -622,7 +630,7 @@ func (a *app) view(args []js.Value) (any, error) {
 	requests := g.Requests(active)
 	if role := g.Role(a.user); role == core.RoleOwner || role == core.RoleAdmin {
 		for _, r := range requests {
-			v.Requests = append(v.Requests, request{r.Key.String(), r.Name})
+			v.Requests = append(v.Requests, request{r.Key.String(), a.client.Name(id, r.JoinRequest)})
 		}
 	}
 	if guest := a.guests[id]; guest != nil {
@@ -644,7 +652,9 @@ func (a *app) view(args []js.Value) (any, error) {
 			}
 		}
 		if j, ok := op.Join(); ok && effective[opID] {
-			names[j.Key.String()] = j.Name
+			if name := a.client.Name(id, j); name != "" {
+				names[j.Key.String()] = name
+			}
 		}
 		// Чужі нечинні записи не показуємо, а про свій автор має знати (ACL-8).
 		if op.Kind() != core.KindData || !effective[opID] && op.Author() != a.user {
@@ -652,8 +662,14 @@ func (a *app) view(args []js.Value) (any, error) {
 		}
 		r := record{ID: opID.String(), Effective: effective[opID]}
 		if !known[opID] {
+			payload, err := a.client.Read(op)
+			if errors.Is(err, vault.ErrNoKey) {
+				v.Locked++
+				continue
+			}
+			// Зіпсований шифротекст лишається порожнім записом: застосунок покаже, що він невідомого формату.
 			known[opID] = true
-			r.Author, r.Payload = op.Author().String(), base64.StdEncoding.EncodeToString(op.Payload())
+			r.Author, r.Payload = op.Author().String(), base64.StdEncoding.EncodeToString(payload)
 		}
 		v.Records = append(v.Records, r)
 	}

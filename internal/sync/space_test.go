@@ -54,11 +54,11 @@ func TestNET5StrangersDoNotFillMemory(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	s.HandleHeads(host, &net.Heads{Space: id, Heads: []core.ID{pool.ID()}})
+	s.HandleHeads(host, &net.Heads{Space: id, Heads: []core.ID{pool.ID()}}, true)
 	for i := range uint32(1000) {
 		var stranger net.NodeID
 		binary.BigEndian.PutUint32(stranger[:], i)
-		s.HandleHeads(stranger, &net.Heads{Space: id, Heads: make([]core.ID, 100)})
+		s.HandleHeads(stranger, &net.Heads{Space: id, Heads: make([]core.ID, 100)}, true)
 	}
 	if len(s.claims) > maxClaims {
 		t.Errorf("remembers heads of %d nodes, limit %d", len(s.claims), maxClaims)

@@ -53,6 +53,7 @@ const (
 	KindHosts   Kind = "hosts"
 	KindRules   Kind = "rules"
 	KindJoin    Kind = "join"
+	KindKeys    Kind = "keys"
 )
 
 // Body це частина операції, яку обирає автор.
@@ -79,6 +80,7 @@ type Op struct {
 	grants   []*Grant     // є, коли kind дорівнює hosts
 	rules    *ruleModule  // є, коли kind дорівнює rules
 	join     *JoinRequest // є, коли kind дорівнює join
+	keys     *KeyShare    // є, коли kind дорівнює keys
 }
 
 func (o *Op) ID() ID            { return o.id }
@@ -193,6 +195,12 @@ func (o *Op) check() error {
 			return err
 		}
 		o.join = join
+	case KindKeys:
+		keys, err := decodeKeys(b.Payload)
+		if err != nil {
+			return err
+		}
+		o.keys = keys
 	case KindData:
 	default:
 		return fmt.Errorf("%w: %q", ErrBadKind, b.Kind)

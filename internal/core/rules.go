@@ -135,7 +135,7 @@ func (g *Graph) applyRules(op *Op, before *ruleSet, author standing) error {
 	return nil
 }
 
-var ruleKinds = []Kind{KindGenesis, KindData, KindACL, KindHosts, KindRules, KindJoin}
+var ruleKinds = []Kind{KindGenesis, KindData, KindACL, KindHosts, KindRules, KindJoin, KindKeys}
 
 // ruleRoles це номери ролей у вході модуля. Вони не змінюються, тому нові ролі йдуть
 // наприкінці, а не за старшинством.

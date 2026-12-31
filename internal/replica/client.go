@@ -10,6 +10,7 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
 	"github.com/KolyaSotnichenko/holdfast/internal/sync"
+	"github.com/KolyaSotnichenko/holdfast/internal/vault"
 )
 
 // maxKnown обмежує кількість хостів-підказок на простір.
@@ -47,6 +48,10 @@ type opened struct {
 	announced time.Time
 	rounds    rounds
 	audited   time.Time
+
+	guest  ed25519.PrivateKey       // ключ запрошення, за яким відкрили простір
+	proved map[net.NodeID]time.Time // коли доводили доступ хосту, який відмовив
+	vault  *vault.Vault             // лише для приватного простору, див. keys
 }
 
 // write це власна операція, яку ще треба надсилати (REP-6, REP-6a).
@@ -114,7 +119,8 @@ func (c *Client) space(id core.ID) *opened {
 	sp := c.spaces[id]
 	if sp == nil {
 		sp = &opened{Space: sync.NewSpace(id, c.cfg.Sync, c.env, c.com, (*clientHandler)(c)),
-			acks: map[core.ID]map[net.NodeID]bool{}, retries: map[net.NodeID]*retry{}, audited: c.env.Clock.Now()}
+			acks: map[core.ID]map[net.NodeID]bool{}, retries: map[net.NodeID]*retry{},
+			proved: map[net.NodeID]time.Time{}, audited: c.env.Clock.Now()}
 		c.spaces[id] = sp
 	}
 	return sp
@@ -148,7 +154,7 @@ func (c *Client) Open(id core.ID, hosts []net.NodeID) {
 		sp.known = uniqueExcept(slices.Clone(hosts[:min(len(hosts), maxKnown)]), c.self)
 	}
 	for _, n := range hosts {
-		sp.Announce(n, false, false)
+		c.announce(sp, n, false)
 	}
 }
 
@@ -158,13 +164,24 @@ func (c *Client) SetHosts(id core.ID, grants []*core.Grant) (*core.Op, error) {
 }
 
 // Append створює операцію поверх усього, що клієнт бачить. Коли її збережено,
-// надійде EventSaved.
+// надійде EventSaved. У приватному просторі вміст data шифрує сам, а після зміни прав
+// одразу роздає ключі.
 func (c *Client) Append(id core.ID, kind core.Kind, payload []byte) (*core.Op, error) {
 	sp := c.spaces[id]
 	if sp == nil || sp.Graph() == nil {
 		return nil, ErrUnknownSpace
 	}
-	return c.appendBy(c.author, sp, kind, payload)
+	if v := c.keys(sp); v != nil && kind == core.KindData {
+		var err error
+		if payload, err = v.Seal(payload); err != nil {
+			return nil, err
+		}
+	}
+	op, err := c.appendBy(c.author, sp, kind, payload)
+	if err != nil || kind != core.KindACL {
+		return op, err
+	}
+	return op, c.shareKeys(sp)
 }
 
 func (c *Client) appendBy(author ed25519.PrivateKey, sp *opened, kind core.Kind, payload []byte) (*core.Op, error) {
@@ -275,7 +292,11 @@ func (c *Client) Receipts(space, op core.ID) (n int) {
 func (c *Client) Status(id core.ID) (SpaceStatus, net.Code) {
 	sp := c.spaces[id]
 	if sp == nil || sp.Graph() == nil {
-		return SpaceStatus{Degraded: true}, ""
+		var refused net.Code
+		if sp != nil {
+			refused = sp.refused
+		}
+		return SpaceStatus{Degraded: true}, refused
 	}
 	return c.view.spaceStatus(sp.Graph()), sp.refused
 }
@@ -324,7 +345,10 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 		if sp := c.spaces[m.Space]; sp != nil {
 			key := hostSpace{from, m.Space}
 			lacked := !c.view.complete[key]
-			sp.HandleHeads(from, m)
+			if sp.refused == net.CodeNoAccess {
+				sp.refused = ""
+			}
+			sp.HandleHeads(from, m, c.serves(sp, from))
 			c.view.claimed(from, sp.Space, m.Heads, sp.rounds)
 			if lacked && c.view.complete[key] && sp.retries[from] != nil {
 				// REP-3c: запис міг обігнати останню сторінку й отримати відмову.
@@ -333,7 +357,7 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 			}
 		}
 	case *net.Pull:
-		if sp := c.spaces[m.Space]; sp != nil {
+		if sp := c.spaces[m.Space]; sp != nil && c.serves(sp, from) {
 			if sp.HandlePull(from, m) && sp.retries[from] != nil {
 				sp.retries[from].at = time.Time{} // REP-3c: тепер хост зможе дати квитанції
 				c.push(sp)
@@ -341,18 +365,28 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 		}
 	case *net.Ops:
 		if sp := c.spaces[m.Space]; sp != nil {
+			before := c.role(sp)
 			sp.HandleOps(from, m)
 			c.watchPools()
+			if isPrivate(sp.Space) && c.role(sp) != before {
+				// Досі простір віддавали за запрошенням, яке можуть вимкнути.
+				for _, h := range c.view.active(sp.Graph()) {
+					c.announce(sp, h, false)
+				}
+			}
 		}
 	case *net.Receipt:
 		c.handleReceipt(from, m)
 	case *net.Refuse:
 		if sp := c.spaces[m.Space]; sp != nil {
 			sp.refused = m.Code
+			if m.Code == net.CodeNoAccess {
+				c.denied(from, sp)
+			}
 			if m.Code == net.CodeNotHeld && sp.Graph() != nil {
 				delete(c.view.complete, hostSpace{from, sp.ID()})
 				if slices.Contains(c.view.active(sp.Graph()), from) {
-					sp.Announce(from, true, false) // REP-3c
+					c.announce(sp, from, true) // REP-3c
 				}
 			}
 		}
@@ -385,7 +419,7 @@ func (c *Client) handleReceipt(from net.NodeID, m *net.Receipt) {
 	// SYNC-4a: інакше хост нового простору не знав би, що ми підписані, до наступної звірки.
 	drained := !slices.ContainsFunc(sp.queue, func(w *write) bool { return !sp.acks[w.op.ID()][r.Host()] })
 	if drained && !c.view.complete[hostSpace{r.Host(), sp.ID()}] && slices.Contains(c.view.active(sp.Graph()), r.Host()) {
-		sp.Announce(r.Host(), false, false)
+		c.announce(sp, r.Host(), false)
 	}
 }
 
@@ -520,6 +554,10 @@ func (c *Client) beat() {
 	now := c.env.Clock.Now()
 	for _, id := range c.ids() {
 		sp := c.spaces[id]
+		if !sp.Syncing() {
+			// Помилка тут означає, що права змінилися: спробуємо наступного разу.
+			_ = c.shareKeys(sp)
+		}
 		hosts := sp.known
 		var active []net.NodeID
 		lacking := false // якийсь активний хост мовчить
@@ -549,7 +587,7 @@ func (c *Client) beat() {
 			invite := slices.Contains(active, n)
 			// Хост без повної копії питаємо частіше, щоб вона з'явилася швидше.
 			if regular || (invite || lacking) && !c.view.complete[hostSpace{n, id}] {
-				sp.Announce(n, invite, false) // REP-3c, SYNC-4
+				c.announce(sp, n, invite) // REP-3c, SYNC-4
 			}
 		}
 		if sp.Graph() != nil && now.Sub(sp.audited) >= c.cfg.AuditEvery {

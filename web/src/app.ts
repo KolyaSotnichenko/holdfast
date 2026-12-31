@@ -75,7 +75,7 @@ function showHome (): void {
         ? `${printable(asks.name)} просить доступ${view.requests.length > 1 ? `, і ще ${view.requests.length - 1}` : ''}`
         : m !== undefined
           ? `${last!.author === client.user ? 'Ви' : printable(m.name) || shortKey(last!.author)}: ${printable(m.text)}`
-          : view.ready ? 'Повідомлень ще немає' : 'Шукаю хости…'
+          : !view.ready ? 'Шукаю хости…' : view.private && !view.hasKey ? 'Читати можна буде, коли вас впустять' : 'Повідомлень ще немає'
     })
   })
   onLeave(() => { for (const stop of stops) stop() })
@@ -106,7 +106,7 @@ function showCreate (): void {
   show(...page('Новий чат', backButton('Назад', showHome),
     h('label', { className: 'field' }, 'Назва, яку бачите лише ви', title),
     h('section', {}, h('label', { className: 'check' }, open, 'Писати може кожен, хто має посилання'),
-      h('p', { className: 'hint' }, 'Інакше ви дозволяєте писати кожному окремо. Читати зможе кожен, хто має посилання. Повідомлення не зашифровані від власників хостів.')),
+      h('p', { className: 'hint' }, 'Зазвичай ви впускаєте кожного окремо, а повідомлення зашифровані: власники хостів бачать лише шифр. З цією позначкою чат відкритий. Його читає кожен, хто має посилання, і власники хостів теж.')),
     h('details', {}, h('summary', {}, 'У мене є коди згоди хостів'), h('label', { className: 'field' }, 'Коди згоди хостів', codes),
       h('p', { className: 'hint' }, 'По одному в рядку. Код дає власник хоста, на якому працює holdfastd. Без кодів застосунок сам попросить місце.')),
     error, h('div', { className: 'row' }, go)))
@@ -130,10 +130,14 @@ const keySection = (): HTMLElement => h('section', {}, h('h2', {}, 'Ваш кл�
 
 /** Стільки чекаємо, перш ніж казати про нестачу копій: щойно відкритий чат ще їх рахує. */
 const PATIENCE = 20_000
+/** Стільки чекаємо, перш ніж казати, що хост не віддає чату. */
+const BARRED = 8_000
 
-function warnings (v: SpaceView, short: boolean): string[] {
+function warnings (v: SpaceView, short: boolean, barred: boolean): string[] {
   const list: string[] = []
+  if (barred) list.push(v.ready ? 'Хост більше не віддає вам нових повідомлень цього чату.' : 'Хост не віддає вам цей чат. Запрошення вимкнули, доступ забрали або посилання не те. Попросіть нове запрошення.')
   if (!v.ready) return list
+  if (v.locked > 0 && v.hasKey) list.push(`Ще не розшифровано: ${plural(v.locked, 'повідомлення', 'повідомлення', 'повідомлень')}. Чекаю на ключ від власника або адміна.`)
   if (v.hosts.length === 0) list.push('Жоден хост не зберігає цей чат.')
   else if (v.online && short) {
     list.push(`Повних копій зараз ${v.copies} з ${v.want}. Якщо хост не повернеться, його замінить запасний. Коли запасного немає, власник чату може додати хост.`)
@@ -153,7 +157,7 @@ function statusText (v: SpaceView, short: boolean): string {
   if (!v.online) return (v.ready ? 'Немає зв\'язку з хостами' : 'Шукаю хости…') + waiting
   if (!v.ready) return 'Завантажую повідомлення…'
   const copies = v.copies >= v.want || short ? `, ${copiesText(v.copies)}` : ''
-  return `На зв'язку${copies}${waiting}`
+  return `На зв'язку${copies}${v.private ? '' : ', без шифрування'}${waiting}`
 }
 
 function showChat (space: string): void {
@@ -208,11 +212,12 @@ function showChat (space: string): void {
   }
 
   function drawFoot (v: SpaceView): void {
-    const next = !v.ready ? 'wait' : v.canWrite ? 'write' : `read ${v.asking}`
+    const next = !v.ready ? 'wait' : v.canWrite ? v.hasKey || !v.private ? 'write' : 'key' : `read ${v.asking} ${v.private} ${v.hasKey}`
     if (next === mode) return
     mode = next
     if (next === 'write') foot.replaceChildren(composer(space))
-    else foot.replaceChildren(...v.ready ? [newcomer(space, v.asking)] : [])
+    else if (next === 'key') foot.replaceChildren(h('div', { className: 'locked' }, 'Вас впустили. Чекаю на ключ від чату: його надішле власник або адмін, щойно буде на зв\'язку.'))
+    else foot.replaceChildren(...v.ready ? [newcomer(space, v)] : [])
   }
 
   const askError = errorLine()
@@ -225,26 +230,36 @@ function showChat (space: string): void {
       const name = printable(r.name)
       const yes = h('button', { className: 'button small main', type: 'button' }, 'Дозволити')
       const no = h('button', { className: 'button small', type: 'button' }, 'Відхилити')
-      yes.onclick = () => { void act(yes, askError, async () => { await client.setRole(space, r.key, 'writer'); toast(`${name}: тепер може писати`) }) }
+      yes.onclick = () => { void act(yes, askError, async () => { await client.setRole(space, r.key, 'writer'); toast(`${name}: тепер у чаті`) }) }
       no.onclick = () => { void act(no, askError, async () => { await client.setRole(space, r.key, '') }) }
-      return h('div', { className: 'request' }, h('div', {}, h('b', {}, name), ' ', h('small', {}, shortKey(r.key)), ' просить доступ'), yes, no)
+      return h('div', { className: 'request' }, h('div', {}, h('b', {}, name), ' ', h('small', {}, shortKey(r.key)), ' просить доступ', v.private && h('div', { className: 'hint' }, 'Побачить і всі попередні повідомлення')), yes, no)
     }), v.requests.length > MAX_SHOWN && h('p', { className: 'request hint' }, `І ще ${v.requests.length - MAX_SHOWN}. Якщо це чужі, вимкніть посилання: «Запросити», «Вимкнути посилання».`) || '', askError)
   }
 
   let shortSince = 0
+  let barredSince = 0
   let timer: ReturnType<typeof setTimeout> | undefined
   const draw = (v: SpaceView): void => {
     latest = v
-    if (!v.ready || !v.online || v.copies >= v.want) shortSince = 0
-    else if (shortSince === 0) {
-      shortSince = Date.now()
+    // Перша відмова звичайна: доки чат не відкрито, застосунок ще не знає, що треба довести доступ.
+    const refused = v.refused === 'NO_ACCESS'
+    const lacking = v.ready && v.online && v.copies < v.want
+    const again = (delay: number): number => {
       clearTimeout(timer)
-      timer = setTimeout(() => { draw(latest) }, PATIENCE)
+      timer = setTimeout(() => { draw(latest) }, delay)
+      return Date.now()
     }
+    if (!lacking) shortSince = 0
+    else if (shortSince === 0) shortSince = again(PATIENCE)
+    if (!refused) barredSince = 0
+    else if (barredSince === 0) barredSince = again(BARRED)
+    const barred = barredSince !== 0 && Date.now() - barredSince >= BARRED
+    // Таймер один: коли спрацював коротший, довший заводимо знову.
+    if (barred && shortSince !== 0 && Date.now() - shortSince < PATIENCE) again(PATIENCE - (Date.now() - shortSince))
     const short = shortSince !== 0 && Date.now() - shortSince >= PATIENCE
     const bottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80
     status.textContent = statusText(v, short)
-    const texts = warnings(v, short)
+    const texts = warnings(v, short, barred)
     if (texts.join('\n') !== [...notices.children].map(n => n.textContent).join('\n')) {
       notices.replaceChildren(...texts.map(t => h('p', { className: 'notice' }, t)))
     }
@@ -272,9 +287,9 @@ function moveOut (space: string): HTMLElement | false {
 }
 
 /** Замість поля повідомлення: що може зробити той, кому писати ще не дозволили. */
-function newcomer (space: string, asking: SpaceView['asking']): HTMLElement {
+function newcomer (space: string, v: SpaceView): HTMLElement {
   const box = (...nodes: Array<Node | string>): HTMLElement => h('div', { className: 'locked' }, ...nodes)
-  switch (asking) {
+  switch (v.asking) {
     case 'can': {
       const name = h('input', { type: 'text', value: settings.name, autocomplete: 'name', required: true })
       const error = errorLine()
@@ -285,13 +300,15 @@ function newcomer (space: string, asking: SpaceView['asking']): HTMLElement {
           settings.name = name.value
           await client.ask(space, settings.name)
         })
-      } }, moveOut(space), h('label', { className: 'field' }, 'Щоб писати тут, назвіться', name), h('div', { className: 'row' }, go), error)
+      } }, moveOut(space), h('label', { className: 'field' }, v.private ? 'Щоб увійти в чат, назвіться' : 'Щоб писати тут, назвіться', name), h('div', { className: 'row' }, go),
+      v.private && h('p', { className: 'hint' }, 'Повідомлення зашифровані. Ви побачите їх, коли вас впустять.'), error)
     }
-    case 'sent': return box('Прохання надіслано. Коли його приймуть, тут з\'явиться поле для повідомлень.')
+    case 'sent': return box(v.private ? 'Прохання надіслано. Коли його приймуть, тут з\'являться повідомлення.' : 'Прохання надіслано. Коли його приймуть, тут з\'явиться поле для повідомлень.')
     case 'wait': return box('Запрошення ще не дійшло до хостів. Воно спрацює, щойно той, хто вас запросив, буде на зв\'язку.')
-    case 'declined': return box('Ваше прохання відхилили. Читати чат можна й далі.')
+    case 'declined': return box(v.private ? 'Ваше прохання відхилили.' : 'Ваше прохання відхилили. Читати чат можна й далі.')
     case 'off': return box('Це запрошення вже вимкнули. Попросіть нове посилання.')
   }
+  if (v.private) return box('Вам не дозволено писати в цьому чаті. Нові повідомлення читають лише ті, кого впустили.')
   return box('Це посилання дає лише читати. Щоб писати, потрібне запрошення від власника чату.',
     h('div', { className: 'row' }, h('button', { className: 'button main', type: 'button', onclick: () => { void share(ASK_INVITE) } }, 'Попросити запрошення')))
 }
@@ -309,6 +326,10 @@ function showInvite (space: string, back: () => void): void {
   }
   const hint = (text: string): HTMLElement => h('p', { className: 'hint' }, text)
   const make = async (v: SpaceView): Promise<void> => {
+    if (v.private && !isAdmin(v)) {
+      body.replaceChildren(h('p', {}, 'Запрошувати в цей чат можуть лише власник і адміни. Попросіть їх надіслати запрошення.'))
+      return
+    }
     if (v.open || !isAdmin(v)) {
       link(url(await client.invite(space)), 'Поділитися посиланням',
         hint(v.open ? 'Хто має посилання, може читати чат і писати в ньому.' : 'Хто має посилання, може читати чат. Запрошувати писати можуть лише власник і адміни.'))
@@ -318,13 +339,13 @@ function showInvite (space: string, back: () => void): void {
       await client.closeInvites(space)
       const again = h('button', { className: 'button', type: 'button' }, 'Створити нове')
       again.onclick = () => { void act(again, error, async () => { await make(v) }) }
-      body.replaceChildren(h('p', {}, 'Посилання вимкнено. Нових прохань за ним не буде. Хто його вже має, може читати чат і далі.'), h('div', { className: 'row' }, again))
+      body.replaceChildren(h('p', {}, 'Посилання вимкнено. Нових прохань за ним не буде.' + (v.private ? '' : ' Хто його вже має, може читати чат і далі.')), h('div', { className: 'row' }, again))
     })
     const read = h('button', { className: 'button small', type: 'button' }, 'Посилання лише для читання')
     read.onclick = () => { void act(read, error, async () => { await share(url(await client.invite(space))) }) }
     link(url(await client.inviteWriter(space)), 'Надіслати запрошення',
-      hint('Людина відкриє посилання або наведе камеру, впише ім\'я й попросить доступ. Ви побачите прохання в чаті й натиснете «Дозволити». Читати чат вона зможе одразу.'),
-      h('div', { className: 'row' }, read, off))
+      hint('Людина відкриє посилання або наведе камеру, впише ім\'я й попросить доступ. Ви побачите прохання в чаті й натиснете «Дозволити». ' + (v.private ? 'Лише тоді вона прочитає чат, разом із попередніми повідомленнями.' : 'Читати чат вона зможе одразу.')),
+      h('div', { className: 'row' }, !v.private && read, off))
   }
   const stop = client.subscribe(space, v => {
     if (!v.ready) return
@@ -411,7 +432,11 @@ function showDetails (space: string): void {
     for (const e of v.entries) names.set(e.author, printable(decodeMessage(e.payload)?.name ?? '') || names.get(e.author) || '')
     const person = (key: string): Node[] => [document.createTextNode(names.get(key) || 'Без імені'), h('div', { className: 'hint' }, shortKey(key))]
     const error = errorLine()
-    body.replaceChildren(h('h2', {}, 'Хости'),
+    body.replaceChildren(h('h2', {}, 'Хто може прочитати'), h('p', {}, v.private
+      ? 'Лише ті, кого впустили. Повідомлення зашифровані. Власники хостів бачать шифр, ключі учасників, час і розмір записів.'
+      : v.open ? 'Кожен, хто має посилання, і власники хостів. Цей чат не зашифровано.'
+        : 'Кожен, хто має посилання, і власники хостів. Цей чат не зашифровано, і ввімкнути шифрування в ньому не можна. Для особистого створіть новий чат: він буде зашифрований.'),
+      h('h2', {}, 'Хости'),
       h('p', { className: 'hint' }, `Повідомлення збережено, коли його підтвердили щонайменше ${plural(v.receipts, 'хост', 'хости', 'хостів')}.`),
       h('ul', { className: 'list' }, ...v.hosts.map(host => h('li', { className: 'item' },
         h('div', {}, shortKey(host.id), h('div', { className: 'hint' },

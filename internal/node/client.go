@@ -171,7 +171,11 @@ func (c *Client) Join(invite string) (core.ID, error) {
 		if err != nil {
 			return core.ID{}, err
 		}
-		return i.Space, c.Do(func(r *replica.Client) error { r.Open(i.Space, hosts); return nil })
+		return i.Space, c.Do(func(r *replica.Client) error {
+			r.SetGuest(i.Space, ed25519.NewKeyFromSeed(i.Seed[:]))
+			r.Open(i.Space, hosts)
+			return nil
+		})
 	}
 	id, addrs, err := link.DecodeSpace(invite)
 	if err != nil {

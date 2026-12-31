@@ -158,10 +158,11 @@ func (s *Space) Announce(to net.NodeID, invite, reply bool) {
 	s.env.Send(to, &net.Heads{Space: s.id, Heads: s.Heads(), Invite: invite, Reply: reply})
 }
 
-// HandleHeads відповідає своїми головами й запитує те, чого бракує (SYNC-1).
-func (s *Space) HandleHeads(from net.NodeID, m *net.Heads) {
+// HandleHeads відповідає своїми головами й запитує те, чого бракує (SYNC-1). Без answer
+// лише запитує: у приватного простору чужинцеві голів не показують (PRIV-5).
+func (s *Space) HandleHeads(from net.NodeID, m *net.Heads, answer bool) {
 	s.claim(from, m.Heads)
-	if !m.Reply {
+	if answer && !m.Reply {
 		s.Announce(from, false, true)
 	}
 	if s.pull == nil && s.lacks(from) {

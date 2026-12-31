@@ -53,10 +53,18 @@ func (c *Client) AskFor(id core.ID, guest ed25519.PrivateKey, r core.JoinRequest
 	g := sp.Graph()
 	if g.Joins(core.PublicKeyOf(guest)) > 0 {
 		for _, old := range g.Requests(g.Effective()) {
-			if old.JoinRequest == r {
+			// У приватному просторі ім'я зашифровано щоразу інакше, тож дивимося лише на ключ.
+			if old.Key == r.Key && (old.Name == r.Name || g.Manifest().Private) {
 				return nil
 			}
 		}
+	}
+	if v := c.keys(sp); v != nil {
+		boxes, err := v.SealName(r.Key, r.Name)
+		if err != nil {
+			return err
+		}
+		r.Name, r.Boxes = "", boxes
 	}
 	_, err := c.appendBy(guest, sp, core.KindJoin, r.Encode())
 	return err
