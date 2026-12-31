@@ -80,6 +80,13 @@ func (g *Graph) authorize(op *Op, before *aclSet) error {
 		case change.Role == RoleReader && !g.manifest.Private:
 			return deny("readers exist only in private spaces")
 		}
+	case KindKeys:
+		switch {
+		case role != RoleOwner && role != RoleAdmin:
+			return deny("no right to share keys")
+		case !g.manifest.Private:
+			return deny("keys exist only in private spaces")
+		}
 	case KindHosts, KindRules:
 		if role != RoleOwner {
 			return deny("only for the owner")

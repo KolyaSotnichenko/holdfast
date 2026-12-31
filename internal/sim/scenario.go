@@ -9,6 +9,7 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
+	"github.com/KolyaSotnichenko/holdfast/internal/vault"
 )
 
 // Cluster це один простір із пулом хостів і клієнтом-власником.
@@ -24,6 +25,7 @@ type Options struct {
 	Hosts    int
 	R, W     uint64
 	MaxBytes uint64
+	Private  bool
 	// Terms змінює умови згоди i-го хоста.
 	Terms func(i int, space core.ID, owner core.PublicKey) core.GrantTerms
 }
@@ -34,7 +36,7 @@ func NewCluster(w *World, o Options) *Cluster {
 	for i := range o.Hosts {
 		c.Hosts = append(c.Hosts, w.AddHost(fmt.Sprintf("host%d", i)))
 	}
-	genesis, err := c.Owner.Client().Create(core.Manifest{R: o.R, W: o.W, MaxBytes: o.MaxBytes, Nonce: [32]byte{1}})
+	genesis, err := c.Owner.Client().Create(core.Manifest{R: o.R, W: o.W, MaxBytes: o.MaxBytes, Private: o.Private, Nonce: [32]byte{1}})
 	if err != nil {
 		panic(err)
 	}
@@ -276,10 +278,16 @@ type ChaosResult struct {
 // втрати дисків, розділення мережі, зміни пулу й ролей, відмови хостів. Потім усе
 // лагодить і перевіряє INV-7. Решту інваріантів Checker перевіряє на кожному
 // кроці.
-func Chaos(seed uint64) ChaosResult {
+func Chaos(seed uint64) ChaosResult { return chaosIn(seed, false) }
+
+// PrivateChaos це Chaos у приватному просторі, де ще й двоє адмінів час від часу забирають і
+// повертають доступ. Наприкінці кожен учасник має прочитати все.
+func PrivateChaos(seed uint64) ChaosResult { return chaosIn(seed, true) }
+
+func chaosIn(seed uint64, private bool) ChaosResult {
 	w := NewWorld(seed)
 	randomNet(w)
-	c := NewCluster(w, Options{Hosts: 5 + w.rng.IntN(4), R: 3, W: 2})
+	c := NewCluster(w, Options{Hosts: 5 + w.rng.IntN(4), R: 3, W: 2, Private: private})
 	var res ChaosResult
 	fail := func(format string, args ...any) ChaosResult {
 		res.Err = w.Check.Err()
@@ -299,6 +307,14 @@ func Chaos(seed uint64) ChaosResult {
 			return fail("grant: %v", err)
 		}
 		n.Client().Open(c.Space, []net.NodeID{c.Hosts[0].ID, c.Hosts[1].ID, c.Hosts[2].ID, c.Hosts[3].ID, c.Hosts[4].ID})
+	}
+	var admin *Node
+	if private {
+		admin = w.AddClient("admin")
+		if _, err := c.Owner.Client().Append(c.Space, core.KindACL, core.ACLChange{Key: admin.Author(), Role: core.RoleAdmin}.Encode()); err != nil {
+			return fail("grant: %v", err)
+		}
+		admin.Client().Open(c.Space, []net.NodeID{c.Hosts[0].ID, c.Hosts[1].ID, c.Hosts[2].ID, c.Hosts[3].ID, c.Hosts[4].ID})
 	}
 
 	const chaos = 2 * time.Hour
@@ -362,11 +378,31 @@ func Chaos(seed uint64) ChaosResult {
 			w.Check.fail("HOST-3a", "%v", err)
 		}
 	})
+	if private {
+		every(15*time.Minute, func() {
+			by, n := pick([]*Node{c.Owner, admin}), pick(writers[1:])
+			if cl := by.Client(); cl != nil {
+				change := core.ACLChange{Key: n.Author(), Revoke: w.rng.IntN(2) == 0}
+				if !change.Revoke {
+					change.Role = core.RoleWriter
+				}
+				cl.Append(c.Space, core.KindACL, change.Encode())
+			}
+		})
+	}
 	w.Run(chaos)
 
 	w.Heal()
 	for _, n := range w.nodes {
 		w.Start(n)
+	}
+	if private {
+		// Хто впав, не встигнувши нічого отримати, відкриває посилання ще раз.
+		for _, n := range append(slices.Clone(writers[1:]), admin) {
+			if n.Client().Space(c.Space) == nil {
+				n.Client().Open(c.Space, []net.NodeID{c.Hosts[0].ID, c.Hosts[1].ID, c.Hosts[2].ID, c.Hosts[3].ID, c.Hosts[4].ID})
+			}
+		}
 	}
 	w.Net.Loss = min(w.Net.Loss, 0.05)
 	w.Run(2*w.Conf.Down + w.Conf.Surplus + 30*time.Minute)
@@ -380,6 +416,11 @@ func Chaos(seed uint64) ChaosResult {
 	for _, n := range writers {
 		if !c.AllSaved(n) {
 			return fail("%s still has unsaved writes", n.Name)
+		}
+	}
+	if private {
+		if err := c.privateErr(append(writers, admin)); err != nil {
+			return fail("%v", err)
 		}
 	}
 	return res
@@ -488,4 +529,40 @@ func MeasureTraffic(seed uint64) (TrafficResult, error) {
 		w.Run(2 * time.Second)
 	})
 	return res, w.Check.Err()
+}
+
+// privateErr перевіряє, що кожен учасник читає всі записи, а нові записи шифрує ключем, якого
+// не має ніхто з відкликаних (PRIV-2, PRIV-3).
+func (c *Cluster) privateErr(people []*Node) error {
+	full := c.Owner.Client().Space(c.Space).Graph()
+	probe, err := c.Owner.Client().Append(c.Space, core.KindData, []byte("probe"))
+	if err != nil {
+		return err
+	}
+	for _, n := range people {
+		g := n.Client().Space(c.Space).Graph()
+		member := full.Role(n.Author()) != core.RoleNone
+		if member && g.Len() < full.Len()-1 {
+			return fmt.Errorf("%s has %d operations of %d", n.Name, g.Len(), full.Len())
+		}
+		// Відкликаному даємо все, що є на хостах: шифр має встояти й тоді.
+		v, err := vault.New(n.author, full, nil)
+		if err != nil {
+			return err
+		}
+		for _, id := range full.Since(0) {
+			op := full.Get(id)
+			if op.Kind() != core.KindData {
+				continue
+			}
+			_, err := v.Open(op)
+			if member && err != nil {
+				return fmt.Errorf("%s cannot read %s: %v", n.Name, id, err)
+			}
+			if !member && err == nil && id == probe.ID() {
+				return fmt.Errorf("%s is revoked but reads new records", n.Name)
+			}
+		}
+	}
+	return nil
 }

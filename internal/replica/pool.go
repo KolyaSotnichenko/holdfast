@@ -21,6 +21,9 @@ var (
 // власника: SpaceID до створення ніхто не знає. module це правила застосунку, порожній
 // означає без правил.
 func (c *Client) CreateSpace(m core.Manifest, module []byte, grants []*core.Grant) (id core.ID, err error) {
+	if m.Private && m.Open {
+		return id, ErrOpenPrivate
+	}
 	if err := checkPool(len(grants), m.W); err != nil {
 		return id, err
 	}
@@ -52,8 +55,10 @@ func (c *Client) CreateSpace(m core.Manifest, module []byte, grants []*core.Gran
 			return id, err
 		}
 	}
-	_, err = c.SetHosts(op.ID(), grants)
-	return op.ID(), err
+	if _, err = c.SetHosts(op.ID(), grants); err != nil {
+		return op.ID(), err
+	}
+	return op.ID(), c.shareKeys(c.spaces[op.ID()])
 }
 
 func checkPool(hosts int, w uint64) error {

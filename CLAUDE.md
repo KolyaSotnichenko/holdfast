@@ -51,6 +51,7 @@ cmd/holdfast-sim/     виміри в симуляторі, графіки дл�
 cmd/holdfast-web/  ядро клієнта для браузера (WebAssembly)
 internal/cbor/     детермінований CBOR (чиста логіка)
 internal/core/     операції, граф, права, порядок (чиста логіка)
+internal/vault/    шифрування приватних просторів
 internal/store/    збереження на диск
 internal/rules/    правила простору на WebAssembly, лічильник
 internal/link/     коди згоди й посилання

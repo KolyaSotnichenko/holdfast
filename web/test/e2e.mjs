@@ -3,7 +3,7 @@
 //
 //   npm run test:e2e            BROWSER=firefox вибирає рушій, SHOTS=тека зберігає знімки
 import assert from 'node:assert/strict'
-import { mkdirSync, rmSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync } from 'node:fs'
 import { createSocket } from 'node:dgram'
 import { createRequire } from 'node:module'
 import os from 'node:os'
@@ -113,42 +113,42 @@ try {
   await status(olya, /3 копії/)
   log('повних копій 3')
 
+  // Чат зашифровано: читають його лише ті, кого впустили.
   await olya.getByRole('button', { name: 'Про чат' }).tap()
+  await olya.getByText('Лише ті, кого впустили').waitFor()
   await olya.getByRole('button', { name: 'Запросити людей' }).tap()
-  await olya.getByRole('button', { name: 'Посилання лише для читання' }).tap()
-  const link = await until('invite', 5_000, async () => { const t = await clipboard(olya); return t.includes('#hfspace1.') && t })
+  await olya.getByRole('button', { name: 'Надіслати запрошення' }).tap()
+  const link = await until('invite', 5_000, async () => { const t = await clipboard(olya); return t.includes('#hfinvite1.') && t })
   assert.ok(link.startsWith(url + '#'))
+  assert.equal(await olya.getByRole('button', { name: 'Посилання лише для читання' }).count(), 0)
   await olya.getByRole('button', { name: 'Назад' }).tap()
 
-  // Термінал читає той самий чат, другий телефон просить права.
-  const terminal = launch('chat', 'join', '--dir', path.join(work, 'terminal'), '--name', 'Тарас', link.split('#')[1])
-  await until('terminal reads', 30_000, () => terminal.text.includes('перше повідомлення'))
-  const ivan = await phone('Іван')
-  await ivan.goto(link)
-  await message(ivan, 'перше повідомлення')
-  assert.equal(await ivan.evaluate(() => location.hash), '', 'посилання не лишається в адресі')
-  await ivan.getByText('Це посилання дає лише читати').waitFor()
-  await shot(ivan, '2-reader')
-  await ivan.getByRole('button', { name: 'Попросити запрошення' }).tap()
-  assert.match(await clipboard(ivan), /«Надіслати запрошення»/)
-  // Другий шлях, без запрошення: власникові передають ключ із налаштувань.
-  await ivan.getByRole('button', { name: 'До списку чатів' }).tap()
-  await ivan.getByRole('button', { name: 'Налаштування' }).tap()
-  await ivan.getByRole('button', { name: 'Скопіювати ключ' }).tap()
+  // Терміналові доступ дають за ключем, без прохання.
+  const taras = path.join(work, 'terminal')
   await olya.getByText('Додати вручну').tap()
-  await olya.getByLabel('Ключ людини').fill(await clipboard(ivan))
-  await ivan.getByRole('button', { name: 'Назад' }).tap()
-  await ivan.getByRole('button', { name: /Чат / }).tap()
+  await olya.getByLabel('Ключ людини').fill(call('chat', 'key', '--dir', taras).match(/[0-9a-f]{64}/)[0])
   await olya.getByRole('button', { name: 'Дозволити писати' }).tap()
   await olya.getByText('пише', { exact: true }).waitFor()
   await shot(olya, '3-details')
   await olya.getByRole('button', { name: 'Назад' }).tap()
-  await ivan.getByLabel('Як вас підписувати?').fill('Іван')
+  const terminal = launch('chat', 'join', '--dir', taras, '--name', 'Тарас', link.split('#')[1])
+  await until('terminal reads', 30_000, () => terminal.text.includes('перше повідомлення'))
+
+  // Другий телефон просить доступ і бачить повідомлення лише після дозволу.
+  const ivan = await phone('Іван')
+  await ivan.goto(link)
+  await ivan.getByLabel('Щоб увійти в чат, назвіться').fill('Іван')
+  assert.equal(await ivan.evaluate(() => location.hash), '', 'посилання не лишається в адресі')
+  assert.equal(await ivan.locator('.msg').count(), 0)
+  await shot(ivan, '2-newcomer')
+  await ivan.getByRole('button', { name: 'Попросити доступ' }).tap()
+  await olya.getByRole('button', { name: 'Дозволити' }).tap()
+  await message(ivan, 'перше повідомлення')
   await write(ivan, 'Я з вами! Квитки беру на пʼятницю')
   await message(ivan, 'Квитки', 'saved')
   await message(olya, 'Квитки')
   await olya.locator('.who').filter({ hasText: 'Іван' }).waitFor()
-  log('другий телефон і термінал читають, другий пише після дозволу')
+  log('термінал і другий телефон читають і пишуть після дозволу')
 
   // Хост падає назавжди: kill -9 і порожній диск.
   const holding = h => h.read().spaces?.length > 0
@@ -198,6 +198,34 @@ try {
   await olya.close()
   await second.getByRole('button', { name: /Похід у Карпати/ }).waitFor({ timeout: 15_000 })
   log('друга вкладка чекає й продовжує')
+
+  // Чат без шифрування, як усі до M4: працює далі, і про це чесно сказано.
+  const elder = path.join(work, 'elder')
+  const elderKey = call('chat', 'key', '--dir', elder).match(/[0-9a-f]{64}/)[0]
+  const old = launch('chat', 'create', '--dir', elder, '--name', 'Дід', '--plain', ...rest.flatMap(h => ['--host', h.allow(elderKey)]))
+  await until('old chat', 30_000, () => old.text.includes('· Чат '))
+  old.say('це старий чат')
+  old.say('/invite')
+  const reading = (await until('read link', 30_000, () => old.text.match(/Посилання: (hfspace1\.\S+)/)))[1]
+  await second.getByLabel('Посилання на чат').fill(reading)
+  await second.getByRole('button', { name: 'Відкрити', exact: true }).tap()
+  await message(second, 'це старий чат')
+  await status(second, /без шифрування/)
+  await second.getByText('Це посилання дає лише читати').waitFor()
+  await second.getByRole('button', { name: 'Попросити запрошення' }).tap()
+  assert.match(await clipboard(second), /«Надіслати запрошення»/)
+  await second.getByRole('button', { name: 'Про чат' }).tap()
+  await second.getByText('Цей чат не зашифровано').waitFor()
+  await second.getByRole('button', { name: 'Назад' }).tap()
+  await second.getByRole('button', { name: 'До списку чатів' }).tap()
+
+  // T-PRIV-1: на дисках хостів видно старий чат і не видно зашифрованого.
+  const disks = rest.map(h => readFileSync(path.join(h.dir, 'host/data.db')))
+  assert.ok(disks.some(d => d.includes('це старий чат')), 'пошук по диску нічого не доводить')
+  for (const text of ['перше повідомлення', 'Квитки', 'щойно згорів', 'Пишу без мережі', 'Оля', 'Іван']) {
+    assert.ok(!disks.some(d => d.includes(text)), `на диску хоста є «${text}»`)
+  }
+  log('старий чат працює, зашифрованого на дисках хостів не прочитати')
 
   // Правила однаково діють у терміналі, на хостах і в браузері.
   const boss = path.join(work, 'boss')

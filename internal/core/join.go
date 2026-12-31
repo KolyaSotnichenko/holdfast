@@ -19,16 +19,21 @@ const MaxJoinName = 64
 const domainInvite = "holdfast/invite/v1"
 
 // JoinRequest це payload операції join: людина просить доступ (ACL-10). Ім'я вона
-// назвала сама.
+// назвала сама. У приватному просторі ім'я лежить у скриньках для тих, хто може
+// відповісти, а Name порожнє (ACL-10a).
 type JoinRequest struct {
-	Key  PublicKey
-	Name string
+	Key   PublicKey
+	Name  string
+	Boxes []Box
 }
 
 // Encode повертає детерміноване кодування r.
 func (r JoinRequest) Encode() []byte {
 	b := cbor.AppendHead(nil, cbor.MajorMap, 2)
 	b = cbor.AppendBytes(cbor.AppendText(b, "key"), r.Key[:])
+	if len(r.Boxes) > 0 {
+		return appendBoxes(cbor.AppendText(b, "boxes"), r.Boxes)
+	}
 	return cbor.AppendText(cbor.AppendText(b, "name"), r.Name)
 }
 
@@ -40,15 +45,34 @@ func decodeJoin(raw []byte) (*JoinRequest, error) {
 	}
 	r.Key("key")
 	r.Fixed(j.Key[:])
-	r.Key("name")
-	j.Name = r.Text()
+	switch field := r.Text(); field {
+	case "name":
+		j.Name = r.Text()
+	case "boxes":
+		j.Boxes = readBoxes(r, MaxJoinBoxes)
+	default:
+		r.Malformed("map key %q", field)
+	}
 	if err := r.Done(); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrBadJoin, err)
 	}
-	if len(j.Name) > MaxJoinName || strings.TrimSpace(j.Name) == "" || !utf8.ValidString(j.Name) {
-		return nil, fmt.Errorf("%w: name %q", ErrBadJoin, j.Name)
+	if len(j.Boxes) == 0 {
+		return &j, CheckJoinName(j.Name)
+	}
+	for _, b := range j.Boxes {
+		if b.Of != (ID{}) {
+			return nil, fmt.Errorf("%w: a box names a key", ErrBadJoin)
+		}
 	}
 	return &j, nil
+}
+
+// CheckJoinName перевіряє ім'я в проханні (ACL-10).
+func CheckJoinName(name string) error {
+	if len(name) > MaxJoinName || strings.TrimSpace(name) == "" || !utf8.ValidString(name) {
+		return fmt.Errorf("%w: name %q", ErrBadJoin, name)
+	}
+	return nil
 }
 
 // InviteKey виводить n-й ключ запрошення людини до простору (ACL-9). Зберігати його не

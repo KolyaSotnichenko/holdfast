@@ -42,6 +42,12 @@ export interface SpaceView {
   role: Role
   canWrite: boolean
   open: boolean
+  /** Записи зашифровано. */
+  private: boolean
+  /** Ключ уже є. У зашифрованому просторі його передає власник або адмін. */
+  hasKey: boolean
+  /** Скільки записів поки не вдається розшифрувати. */
+  locked: number
   receipts: number
   rules: boolean
   hosts: Array<{ id: string, active: boolean }>
@@ -51,7 +57,7 @@ export interface SpaceView {
   copies: number
   want: number
   online: boolean
-  /** Код останньої відмови хоста, наприклад QUOTA. */
+  /** Код останньої відмови хоста: QUOTA, INVALID, NO_ACCESS (хост не віддає простору). */
   refused: string
   /** Роль guest мають ключі запрошень. name людина назвала сама, коли просила доступ. */
   members: Array<{ key: string, role: Role, name: string }>
@@ -96,6 +102,12 @@ export interface CreateOptions {
   copies?: number
   /** Після скількох квитанцій запис збережено (W). */
   receipts?: number
+  /**
+   * Шифрувати записи: хости бачитимуть лише шифр, а читатимуть ті, кому власник дав роль
+   * (розділ 13 SPEC). Типово так, якщо немає open і rules: ключа відкритого простору немає
+   * від кого отримати, а правила бачили б лише шифр.
+   */
+  private?: boolean
   /** Писати може кожен, хто має посилання. */
   open?: boolean
   /** Модуль правил (розділ 7 SPEC). */
@@ -213,6 +225,7 @@ export class Holdfast {
       copies,
       receipts: o.receipts ?? Math.min(2, copies),
       open: o.open ?? false,
+      private: o.private ?? !(o.open === true || o.rules !== undefined),
       module: o.rules ?? new Uint8Array(),
       hosts
     })
@@ -239,8 +252,8 @@ export class Holdfast {
   }
 
   /**
-   * Запрошення: хто його має, може читати й просити доступ, а власник бачить прохання в
-   * requests (ACL-9). Доступне власникові й адмінам.
+   * Запрошення: хто його має, може просити доступ, а власник бачить прохання в requests
+   * (ACL-9). Незашифрований простір він може ще й читати. Доступне власникові й адмінам.
    */
   async inviteWriter (space: string): Promise<string> {
     const addrs = (await this.#hostAddrs(space)).map(own => own.filter(isBrowserAddress).map(a => [a, addrBytes(a)]))

@@ -55,6 +55,10 @@ func sampleOps(t testing.TB) []*Op {
 		child(KindACL, ACLChange{Key: PublicKeyOf(testKey(2)), Revoke: true}.Encode(), g.ID()),
 		child(KindHosts, EncodeHosts([]*Grant{testGrant(t, 5, GrantTerms{Space: g.ID()}), testGrant(t, 6, GrantTerms{Owner: PublicKeyOf(owner)})}), g.ID()),
 		child(KindRules, EncodeRules([]byte("module")), g.ID()),
+		child(KindJoin, JoinRequest{Key: PublicKeyOf(testKey(2)), Boxes: []Box{{To: PublicKeyOf(owner), CT: []byte{1}}}}.Encode(), g.ID()),
+		child(KindKeys, KeyShare{Check: &ID{7}, Prev: []Envelope{{Key: ID{1}, CT: make([]byte, 48)}},
+			Boxes: []Box{{To: PublicKeyOf(owner), CT: []byte{1}}, {To: PublicKeyOf(owner), Of: ID{1}, CT: []byte{2}}}}.Encode(), g.ID()),
+		child(KindKeys, KeyShare{Boxes: []Box{{To: PublicKeyOf(owner), Of: ID{1}, CT: []byte{2}}}}.Encode(), g.ID()),
 	}
 }
 

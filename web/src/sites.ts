@@ -58,7 +58,7 @@ export function showPublish (client: Holdfast, home: () => void, space?: string)
         .catch(() => { throw new HoldfastError('the files changed, pick them again', 'files') })
       const title = await titleOf(ready!.files.find(f => f.path === 'index.html')!.file)
       // Після невдалої спроби продовжуємо з тим самим простором, а не створюємо ще один.
-      space ??= await create(client)
+      space ??= await create(client, { private: false })
       sites.save(space, title)
       const changed = await client.publishSite(space, files)
       showSite(client, home, space, changed ? '' : 'Змін немає: ця версія вже опублікована.')

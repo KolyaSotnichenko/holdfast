@@ -255,8 +255,14 @@ func texts(g *core.Graph) (out []string) {
 	return out
 }
 
-// createChat створює чат власника на хостах і чекає, доки він відкриється.
+// createChat створює незашифрований чат: його можна читати за самим посиланням.
 func createChat(t *testing.T, hosts []*testHost, args ...string) (owner *proc, dir, space string) {
+	t.Helper()
+	return createPrivateChat(t, hosts, append(args, "--plain")...)
+}
+
+// createPrivateChat створює чат власника на хостах і чекає, доки він відкриється.
+func createPrivateChat(t *testing.T, hosts []*testHost, args ...string) (owner *proc, dir, space string) {
 	t.Helper()
 	dir = t.TempDir()
 	key := call(t, "chat", "key", "--dir", dir)
@@ -472,23 +478,44 @@ func TestChatPermissions(t *testing.T) {
 	}
 }
 
-// ACL-9…ACL-11: гість просить доступ за запрошенням, власник бачить ім'я й дозволяє.
+// ACL-9…ACL-11, PRIV-1, PRIV-5: гість просить доступ до зашифрованого чату за запрошенням,
+// власник бачить ім'я й дозволяє. Гість читає історію, а в базі хостів її тексту немає.
 func TestChatInvite(t *testing.T) {
 	t.Parallel()
 	hosts := []*testHost{startHost(t), startHost(t)}
-	owner, _, _ := createChat(t, hosts, "--copies", "2")
-	owner.invite(t)
+	owner, _, _ := createPrivateChat(t, hosts, "--copies", "2")
+	owner.say(t, "таємниця-до")
+	owner.say(t, "/invite")
 	invite := regexp.MustCompile(`Запрошення: (hfinvite1\.\S+)`)
 	until(t, 30*time.Second, "invite", func() bool { return len(owner.find(invite)) == 1 })
 	guest := launch(t, "chat", "join", "--dir", t.TempDir(), "--name", "Гість", owner.find(invite)[0])
 	asks := regexp.MustCompile(`^· Гість·[0-9a-f]{8} просить доступ\. Дозволити: /allow ([0-9a-f]{64})`)
 	until(t, 60*time.Second, "request", func() bool { return len(owner.find(asks)) == 1 })
+	if slices.Contains(guest.find(reText), "таємниця-до") {
+		t.Error("the guest reads before being let in")
+	}
 	owner.say(t, "/allow "+owner.find(asks)[0])
 	until(t, 60*time.Second, "guest may write", func() bool {
 		guest.say(t, "дякую")
 		time.Sleep(200 * time.Millisecond)
 		return slices.Contains(owner.find(reText), "дякую")
 	})
+	until(t, 60*time.Second, "guest reads the history", func() bool { return slices.Contains(guest.find(reText), "таємниця-до") })
+	until(t, 60*time.Second, "saved", func() bool { return slices.Contains(owner.find(reSaved), "таємниця-до") })
+	for _, h := range hosts {
+		raw, err := os.ReadFile(filepath.Join(h.dir, "host", "data.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(raw, []byte("payload")) {
+			t.Error("the host has no operations")
+		}
+		for _, secret := range []string{"таємниця-до", "дякую", "Гість"} {
+			if bytes.Contains(raw, []byte(secret)) {
+				t.Errorf("the database of a host contains %q", secret)
+			}
+		}
+	}
 }
 
 // HOST-7: команда offer вмикає й вимикає роздачу місця.

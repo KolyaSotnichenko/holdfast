@@ -41,7 +41,11 @@ func (s *space) op(key ed25519.PrivateKey, kind Kind, payload []byte, parents ..
 
 func (s *space) data(key ed25519.PrivateKey, text string, parents ...*Op) *Op {
 	s.t.Helper()
-	return s.op(key, KindData, []byte(text), parents...)
+	payload := []byte(text)
+	if s.genesis.manifest.Private {
+		payload = Envelope{CT: append(make([]byte, tagSize), text...)}.Encode()
+	}
+	return s.op(key, KindData, payload, parents...)
 }
 
 func sortedIDs(ops ...*Op) []ID {
