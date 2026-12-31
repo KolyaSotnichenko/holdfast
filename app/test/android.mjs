@@ -29,15 +29,22 @@ try {
   ;[device] = await android.devices()
   device.setDefaultTimeout(60_000)
 
-  let page
+  let page, view
   const errors = []
   const start = async (intent = `-n ${PKG}/.MainActivity`) => {
     sh(`am start -W ${intent}`)
-    page = await (await device.webView({ pkg: PKG })).page()
+    view = await device.webView({ pkg: PKG })
+    page = await view.page()
     page.setDefaultTimeout(60_000)
     page.on('console', m => { if (m.type() === 'error') errors.push(m.text()) })
   }
-  const stop = () => { sh(`am force-stop ${PKG}`) }
+  const stop = async () => {
+    // Інакше Playwright устиг би знайти те саме, вже мертве вікно.
+    const closed = view === undefined ? undefined : new Promise(resolve => view.once('close', resolve))
+    sh(`am force-stop ${PKG}`)
+    await closed
+    view = undefined
+  }
   const shot = name => {
     if (shots === undefined) return
     mkdirSync(shots, { recursive: true })
@@ -54,7 +61,7 @@ try {
   // Щойно завантажений емулятор ще міняє теми системи й через це раз перестворює вікно.
   sh(`am start -W -n ${PKG}/.MainActivity`)
   await new Promise(resolve => setTimeout(resolve, 20_000))
-  stop()
+  await stop()
 
   // Посилання на сайт відкривають прямо в застосунку, а сайт пробує вилізти з рамки.
   await start(`-a android.intent.action.VIEW -d ${quote(`holdfast://site#${code}`)} ${PKG}`)
@@ -76,6 +83,8 @@ try {
   sh('input keyevent KEYCODE_BACK')
   await page.getByRole('heading', { name: 'Чати' }).waitFor()
   assert.equal(await page.getByText('Поділитися місцем').count(), 0, 'a phone must not offer to share space')
+  // Рушій емулятора старий, і новий CSS колись лишив тут самі чорні літери.
+  assert.equal(await page.locator('.button.main').first().evaluate(b => getComputedStyle(b).backgroundColor), 'rgb(29, 107, 87)')
   shot('home')
   await button('Створити чат').click()
   await page.getByLabel('Назва, яку бачите лише ви').fill('Родина')
@@ -96,10 +105,10 @@ try {
   log('посилання з «Поділитися» відкрито')
 
   // Дані сторінки стерто, а ключ той самий.
-  stop()
+  await stop()
   await start()
   const key = await userKey()
-  stop()
+  await stop()
   sh(`run-as ${PKG} rm -rf app_webview`)
   await start()
   assert.equal(await userKey(), key)
@@ -109,7 +118,7 @@ try {
   log('ключ пережив перезапуск і стирання даних сторінки')
 
   // Файл із ключами зіпсовано: нового ключа немає.
-  stop()
+  await stop()
   sh(`run-as ${PKG} sh -c ${quote('echo damaged-damaged-damaged > no_backup/keys')}`)
   await start()
   await page.getByText('Нових застосунок не створює').waitFor()
