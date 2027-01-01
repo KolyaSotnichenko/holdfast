@@ -80,7 +80,8 @@ jobs:
           profile: pixel_7
           disk-size: 8000M
           disable-animations: true
-          script: node app/test/android.mjs
+          # Після зміни мережі емулятор інколи не завершується, і крок висів би до кінця свого часу.
+          script: node app/test/android.mjs; code=$?; (sleep 60; sudo pkill -9 'qemu-system|netsimd|crashpad') </dev/null >/dev/null 2>&1 & exit $code
       - if: always()
         uses: actions/upload-artifact@v7
         with:

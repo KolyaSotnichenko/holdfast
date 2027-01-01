@@ -16,7 +16,7 @@ const PKG = 'com.github.kolyasotnichenko.holdfast'
 const dist = path.join(root, 'app/dist')
 const apk = path.join(dist, readdirSync(dist).find(f => f.endsWith('-debug.apk')))
 const shots = process.env.SHOTS
-const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 << 20 })
+const adb = (...args) => execFileSync('adb', args, { encoding: 'utf8', maxBuffer: 64 << 20, timeout: 180_000 })
 const sh = command => adb('shell', command)
 const quote = s => `'${s.replaceAll("'", "'\\''")}'`
 
@@ -111,7 +111,17 @@ try {
   // --- Копії власних чатів і сайтів (T-HELP-7…T-HELP-9) ---
 
   const KEEP = 'Тримати копії моїх чатів і сайтів'
-  const helper = () => { try { return sh('pidof libholdfast.so').trim() !== '' } catch { return false } }
+  const helper = () => {
+    for (let tries = 0; ; tries++) {
+      try {
+        return sh('pidof libholdfast.so').trim() !== ''
+      } catch (err) {
+        if (err.status === 1) return false // pidof нічого не знайшов
+        if (tries === 5) throw err // це вже не pidof, а зв'язок із телефоном
+        adb('wait-for-device')
+      }
+    }
+  }
   const jobs = () => (sh(`dumpsys jobscheduler ${PKG}`).match(new RegExp(`JOB #\\S+: \\S+ ${PKG}/`, 'g')) ?? []).length
   const power = on => { sh(on ? 'dumpsys battery set level 100 && dumpsys battery set status 5 && dumpsys battery set ac 1' : 'dumpsys battery unplug && dumpsys battery set status 3') }
   // Не чекає чверті години між запусками. Зарядку така команда теж не перевіряє, мережу перевіряє.
@@ -179,17 +189,24 @@ try {
   await until('the helper is back with the charger', 120_000, helper)
   const wifi = sh('cmd netpolicy list wifi-networks').match(/^"?([^;"\n]+)"?;/m)?.[1]
   assert.ok(wifi !== undefined, 'no Wi-Fi network')
-  sh(`cmd netpolicy set metered-network ${quote(wifi)} true`)
+  // Телефон перепід'єднується до Wi-Fi, і зв'язок adb на мить зникає.
+  const metered = async yes => {
+    try { sh(`cmd netpolicy set metered-network ${quote(wifi)} ${yes}`) } catch {}
+    await until('the network policy', 60_000, () => { try { return sh('cmd netpolicy list wifi-networks').includes(`;${yes}`) } catch { return false } })
+  }
+  await device.close()
+  await metered(true)
   await idle('in a metered network')
-  sh(`cmd netpolicy set metered-network ${quote(wifi)} false`)
+  await metered(false)
   await until('the helper is back in the free network', 120_000, helper)
   log('без зарядки й у лімітній мережі помічник не працює')
 
   // Після перезавантаження згода діє далі, а застосунок ніхто не відкривав.
-  await device.close()
+  const boot = () => { try { return sh('cat /proc/sys/kernel/random/boot_id').trim() } catch { return '' } }
+  const old = boot()
   adb('reboot')
-  adb('wait-for-device')
-  await until('the phone is back', 180_000, () => { try { return sh('getprop sys.boot_completed').trim() === '1' } catch { return false } })
+  await until('the phone is back', 180_000, () => { try { return !['', old].includes(boot()) && sh('getprop sys.boot_completed').trim() === '1' } catch { return false } })
+  sh('input keyevent KEYCODE_WAKEUP && wm dismiss-keyguard')
   await until('the job after the reboot', 60_000, () => jobs() > 0)
   await Promise.all(hosts.map(h => h.start()))
   power(true)
