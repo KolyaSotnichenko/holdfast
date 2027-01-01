@@ -34,6 +34,7 @@ type Client struct {
 	view    *view
 	auditor *auditor
 	spaces  map[core.ID]*opened
+	limit   int // скільки байтів може тримати помічник; 0 означає без межі
 	stopped bool
 }
 
@@ -52,6 +53,8 @@ type opened struct {
 	guest  ed25519.PrivateKey       // ключ запрошення, за яким відкрили простір
 	proved map[net.NodeID]time.Time // коли доводили доступ хосту, який відмовив
 	vault  *vault.Vault             // лише для приватного простору, див. keys
+	proofs []*net.Access            // готові доведення помічника (LC-9b)
+	over   bool                     // копія не вмістилася в limit і більше не росте
 }
 
 // write це власна операція, яку ще треба надсилати (REP-6, REP-6a).
@@ -74,8 +77,12 @@ type retry struct {
 // NewClient відновлює клієнта з диска. node це ключ вузла, author ключ
 // користувача. Почати роботу має Start.
 func NewClient(node, author ed25519.PrivateKey, cfg Config, env sync.Env, obs Observer) (*Client, error) {
+	return newClient(node, author, 0, cfg, env, obs)
+}
+
+func newClient(node, author ed25519.PrivateKey, limit int, cfg Config, env sync.Env, obs Observer) (*Client, error) {
 	c := &Client{author: author, self: core.PublicKeyOf(node), cfg: cfg, env: env, obs: obs,
-		spaces: map[core.ID]*opened{}}
+		spaces: map[core.ID]*opened{}, limit: limit}
 	c.com = sync.NewCommitter(env.Store, func(err error) {
 		c.stopped = true
 		obs(Event{Kind: EventDiskFailed, Err: err})
@@ -167,6 +174,9 @@ func (c *Client) SetHosts(id core.ID, grants []*core.Grant) (*core.Op, error) {
 // надійде EventSaved. У приватному просторі вміст data шифрує сам, а після зміни прав
 // одразу роздає ключі.
 func (c *Client) Append(id core.ID, kind core.Kind, payload []byte) (*core.Op, error) {
+	if c.author == nil {
+		return nil, ErrNoAuthor
+	}
 	sp := c.spaces[id]
 	if sp == nil || sp.Graph() == nil {
 		return nil, ErrUnknownSpace
@@ -615,8 +625,21 @@ func (c *Client) beat() {
 // clientHandler реалізує sync.Handler.
 type clientHandler Client
 
-func (*clientHandler) Admit(*sync.Space, *core.Op) net.Code                 { return "" }
-func (*clientHandler) Room(*sync.Space, net.NodeID, *core.Op, int) net.Code { return "" }
+func (*clientHandler) Admit(*sync.Space, *core.Op) net.Code { return "" }
+
+// Room обмежує лише помічника (GUI-13): свої записи людини клієнт приймає завжди.
+func (ch *clientHandler) Room(s *sync.Space, _ net.NodeID, _ *core.Op, size int) net.Code {
+	c := (*Client)(ch)
+	if c.limit == 0 {
+		return ""
+	}
+	sp := c.spaces[s.ID()]
+	if sp.over = sp.over || c.Bytes()+size > c.limit; sp.over {
+		return net.CodeQuota
+	}
+	return ""
+}
+
 func (ch *clientHandler) Accepted(s *sync.Space, op *core.Op, from net.NodeID) {
 	ch.obs(Event{Kind: EventAccepted, Space: s.ID(), Op: op.ID(), Node: from})
 }

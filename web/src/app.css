@@ -84,6 +84,10 @@ a.button { color: inherit; text-decoration: none; display: inline-flex; align-it
 .list { list-style: none; padding: 0; display: flex; flex-direction: column; }
 .list > li { border-bottom: 1px solid var(--line); }
 .list > li:last-child { border-bottom: 0; }
+.kept { display: flex; align-items: center; justify-content: space-between; gap: .75rem; padding: .75rem .25rem; }
+.kept > div { min-width: 0; }
+.kept b, .kept span { display: block; overflow: hidden; text-overflow: ellipsis; }
+.kept span { color: var(--muted); font-size: .9375rem; }
 .chat { width: 100%; text-align: left; border: 0; background: none; padding: .75rem .25rem; cursor: pointer; display: block; }
 .chat b, .chat span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chat span { color: var(--muted); font-size: .9375rem; }

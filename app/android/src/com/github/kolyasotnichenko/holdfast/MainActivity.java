@@ -230,6 +230,19 @@ public final class MainActivity extends Activity {
     }
   }
 
+  private JSONObject copies(String method, JSONObject args) throws JSONException {
+    Copies copies = new Copies(this);
+    try {
+      return new JSONObject().put("value", method.equals("copies.on") ? copies.turnOn(args.getLong("limit"))
+          : method.equals("copies.plan") ? copies.plan(args.getJSONArray("spaces"))
+          : method.equals("copies.off") ? copies.turnOff() : copies.status());
+    } catch (Copies.Refused e) {
+      return new JSONObject().put("error", e.getMessage()).put("code", e.code);
+    } catch (Exception e) {
+      return new JSONObject().put("error", String.valueOf(e)).put("code", "error");
+    }
+  }
+
   private JSONObject perform(String method, JSONObject args) throws JSONException {
     switch (method) {
       case "seeds":
@@ -245,6 +258,11 @@ public final class MainActivity extends Activity {
         startActivity(Intent.createChooser(new Intent(Intent.ACTION_SEND).setType("text/plain")
             .putExtra(Intent.EXTRA_TEXT, args.getString("text")), null));
         return new JSONObject().put("value", JSONObject.NULL);
+      case "copies.status":
+      case "copies.on":
+      case "copies.plan":
+      case "copies.off":
+        return copies(method, args);
       default:
         return new JSONObject().put("error", "unknown method").put("code", "bad_request");
     }

@@ -12,6 +12,9 @@ const MaxJoins = 1000
 // mine каже, чи цю операцію створив саме цей користувач. Прохання підписано ключем
 // запрошення, тому його впізнаємо за вмістом.
 func (c *Client) mine(op *core.Op) bool {
+	if c.author == nil {
+		return false
+	}
 	self := core.PublicKeyOf(c.author)
 	r, ok := op.Join()
 	return op.Author() == self || ok && r.Key == self

@@ -29,6 +29,7 @@
 | Приватні простори: шифрування, передача ключів, доступ | `internal/vault`, `internal/core`, `internal/replica` | M4 | є, стороннього огляду ще не було |
 | Застосунок для macOS: ключі, хост за кнопкою, вікно | `cmd/holdfast-app`, `internal/app` | M4a | є |
 | Застосунок для Android | `app/android` | M4a | є |
+| Телефон-помічник: копії власних просторів | `cmd/holdfast-copies`, `internal/node/helper.go` | M6a | є |
 | Локальний API з токенами | `internal/api` | M5 | заплановано |
 
 Зміст етапів і умови переходу між ними описує [ROADMAP.md](ROADMAP.md).

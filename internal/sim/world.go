@@ -62,6 +62,9 @@ type Node struct {
 	life   int // номер запуску: події минулих запусків не виконуються
 	freeAt time.Time
 
+	limit int    // більше нуля в помічника
+	holds []hold // його простори
+
 	receipts map[ref]bool // квитанції, видані з цього диска
 	wipedAt  time.Time
 }
@@ -188,6 +191,24 @@ func (w *World) AddClient(name string) *Node {
 	return w.addNode(&Node{Name: name, author: w.key("author/" + name)})
 }
 
+// AddHelper додає помічника людини user (LC-9), який тримає до limit байтів. Після кожного
+// запуску він відкриває простори з holds.
+func (w *World) AddHelper(name string, limit int) *Node {
+	return w.addNode(&Node{Name: name, limit: limit})
+}
+
+// Hold дає помічникові простір разом із доведенням, яке підписала людина user.
+func (w *World) Hold(n *Node, space core.ID, user *Node, hosts ...net.NodeID) {
+	n.holds = append(n.holds, hold{space, hosts, &net.Access{Space: space, Key: user.Author(), Sig: core.SignAccess(user.author, space, n.ID)}})
+	n.Client().Hold(space, hosts, []*net.Access{n.holds[len(n.holds)-1].proof})
+}
+
+type hold struct {
+	space core.ID
+	hosts []net.NodeID
+	proof *net.Access
+}
+
 // AddCustom додає вузол зі своєю програмою, наприклад зловмисника.
 func (w *World) AddCustom(name string, start func(n *Node, env sync.Env) Process) *Node {
 	n := &Node{Name: name, Consents: replica.NewConsents()}
@@ -279,6 +300,14 @@ func (w *World) Start(n *Node) {
 	case n.author != nil:
 		var c *replica.Client
 		c, err = replica.NewClient(n.Key, n.author, w.Conf, full, obs)
+		n.proc = c
+	case n.limit > 0:
+		var c *replica.Client
+		if c, err = replica.NewHelper(n.Key, n.limit, w.Conf, full, obs); err == nil {
+			for _, h := range n.holds {
+				c.Hold(h.space, h.hosts, []*net.Access{h.proof})
+			}
+		}
 		n.proc = c
 	default:
 		var h *replica.Host

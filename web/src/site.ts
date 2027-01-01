@@ -4,6 +4,7 @@ import { Holdfast, HoldfastError, type SiteView, spaceOf } from 'holdfast-sdk'
 import { hashOf, pageOf, parseHash, type Target } from './assets.ts'
 import { h, iconButton, pageWorker, share } from './dom.ts'
 import { isApp, publicUrl } from './native.ts'
+import { keepSite } from './copies.ts'
 import { readFrame, type ToFrame } from './site-protocol.ts'
 import { copiesText } from './words.ts'
 
@@ -129,10 +130,19 @@ class Viewer {
     this.#loading = ''
     if (blobs.includes(undefined)) return // уже є новіша версія, про неї буде подія
     this.#files = new Map(blobs.filter(b => b !== undefined))
-    if (this.#version === '') root.replaceChildren(this.#bar, this.#stage)
+    if (this.#version === '') {
+      root.replaceChildren(this.#bar, this.#stage)
+      this.#keep().catch(() => {}) // копія лише додаткова
+    }
     this.#version = version
     this.#show()
     this.#draw(this.#latest!)
+  }
+
+  async #keep (): Promise<void> {
+    const html = await this.#files.get('index.html')?.text() ?? ''
+    const title = new DOMParser().parseFromString(html, 'text/html').title.trim().slice(0, 60)
+    await keepSite(this.#space, this.#invite, title === '' ? 'Сайт без назви' : title)
   }
 
   #show (): void {

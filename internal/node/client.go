@@ -9,6 +9,7 @@ import (
 	"github.com/KolyaSotnichenko/holdfast/internal/core"
 	"github.com/KolyaSotnichenko/holdfast/internal/link"
 	"github.com/KolyaSotnichenko/holdfast/internal/net"
+	"github.com/KolyaSotnichenko/holdfast/internal/net/p2p"
 	"github.com/KolyaSotnichenko/holdfast/internal/replica"
 )
 
@@ -61,7 +62,7 @@ func OpenClient(opts Options, observe replica.Observer) (_ *Client, err error) {
 	}
 	c.proc = c.client
 	c.start()
-	go c.discover()
+	go discover(c.loop, c.net, func(f func()) error { return c.Do(func(*replica.Client) error { f(); return nil }) }, func() *replica.Client { return c.client })
 	return c, nil
 }
 
@@ -233,12 +234,13 @@ func (c *Client) Link(space core.ID) (string, error) {
 	return link.EncodeSpace(space, addrs), err
 }
 
-// discover шукає в DHT хости просторів, які ніхто з відомих хостів не віддає (LC-3b).
-func (c *Client) discover() {
+// discover шукає в DHT хости просторів, які ніхто з відомих хостів не віддає (LC-3b). do
+// виконує функцію в циклі подій, client можна брати лише там.
+func discover(l *loop, t *p2p.Transport, do func(func()) error, client func() *replica.Client) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	go func() {
-		<-c.loop.quit
+		<-l.quit
 		cancel()
 	}()
 	for {
@@ -248,20 +250,23 @@ func (c *Client) discover() {
 		case <-time.After(discoverEvery):
 		}
 		var lost []core.ID
-		c.Do(func(r *replica.Client) error {
-			for _, id := range r.Spaces() {
-				if r.Lost(id) {
+		do(func() {
+			for _, id := range client().Spaces() {
+				if client().Lost(id) {
 					lost = append(lost, id)
 				}
 			}
-			return nil
 		})
 		for _, id := range lost {
 			attempt, done := context.WithTimeout(ctx, discoverTimeout)
-			hosts := c.net.FindHosts(attempt, id)
+			hosts := t.FindHosts(attempt, id)
 			done()
 			if len(hosts) > 0 {
-				c.Do(func(r *replica.Client) error { r.Open(id, hosts); return nil })
+				do(func() {
+					if client().Space(id) != nil { // помічник міг уже відмовитися від простору
+						client().Open(id, hosts)
+					}
+				})
 			}
 		}
 	}

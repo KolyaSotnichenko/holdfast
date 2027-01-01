@@ -64,6 +64,9 @@ func (c *Client) SetGuest(id core.ID, guest ed25519.PrivateKey) { c.space(id).gu
 
 // prove доводить хосту, що простір можна нам віддавати (PRIV-5).
 func (c *Client) prove(to net.NodeID, sp *opened) {
+	for _, p := range sp.proofs {
+		c.env.Send(to, p)
+	}
 	for _, key := range []ed25519.PrivateKey{sp.guest, c.author} {
 		if key != nil {
 			c.env.Send(to, &net.Access{Space: sp.ID(), Key: core.PublicKeyOf(key), Sig: core.SignAccess(key, sp.ID(), c.self)})
@@ -72,7 +75,7 @@ func (c *Client) prove(to net.NodeID, sp *opened) {
 }
 
 func (c *Client) role(sp *opened) core.Role {
-	if sp.Graph() == nil {
+	if sp.Graph() == nil || c.author == nil {
 		return core.RoleNone
 	}
 	return sp.Graph().Role(core.PublicKeyOf(c.author))
@@ -110,7 +113,7 @@ func (c *Client) serves(sp *opened, to net.NodeID) bool {
 
 // keys повертає ключі приватного простору або nil, якщо простір не приватний.
 func (c *Client) keys(sp *opened) *vault.Vault {
-	if sp.vault == nil && isPrivate(sp.Space) {
+	if sp.vault == nil && c.author != nil && isPrivate(sp.Space) {
 		v, err := vault.New(c.author, sp.Graph(), c.env.Rand)
 		if err != nil {
 			panic(err) // ключ людини завжди має правильний розмір
@@ -126,6 +129,9 @@ func (c *Client) Read(op *core.Op) ([]byte, error) {
 	if sp == nil || sp.Graph() == nil {
 		return nil, ErrUnknownSpace
 	}
+	if c.author == nil && isPrivate(sp.Space) {
+		return nil, ErrNoAuthor
+	}
 	if v := c.keys(sp); v != nil {
 		return v.Open(op)
 	}
@@ -135,7 +141,7 @@ func (c *Client) Read(op *core.Op) ([]byte, error) {
 // HasKey каже, чи може людина шифрувати записи простору. У неприватному це не потрібно.
 func (c *Client) HasKey(id core.ID) bool {
 	sp := c.spaces[id]
-	if sp == nil || sp.Graph() == nil {
+	if sp == nil || sp.Graph() == nil || c.author == nil && isPrivate(sp.Space) {
 		return false
 	}
 	v := c.keys(sp)

@@ -52,7 +52,7 @@ jobs:
 
   android:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-go@v7
@@ -69,7 +69,7 @@ jobs:
       - run: npm install --no-save --ignore-scripts playwright@1.63.0
       - run: echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules && sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
-        timeout-minutes: 15
+        timeout-minutes: 25
         env:
           SHOTS: shots
         with:
@@ -78,8 +78,10 @@ jobs:
           target: default
           arch: x86_64
           profile: pixel_7
+          disk-size: 8000M
           disable-animations: true
-          script: node app/test/android.mjs
+          # Після зміни мережі емулятор інколи не завершується, і крок висів би до кінця свого часу.
+          script: node app/test/android.mjs; code=$?; (sleep 60; sudo pkill -9 'qemu-system|netsimd|crashpad') </dev/null >/dev/null 2>&1 & exit $code
       - if: always()
         uses: actions/upload-artifact@v7
         with:

@@ -7,6 +7,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,6 +43,7 @@ type app struct {
 	mu     gosync.Mutex
 	hooks  js.Value
 	client *replica.Client
+	author ed25519.PrivateKey
 	user   core.PublicKey
 	known  map[core.ID]map[core.ID]bool // записи, вміст яких уже віддано SDK
 	ready  map[core.ID]bool             // початкова синхронізація завершилася
@@ -111,7 +113,7 @@ func start(args []js.Value) (any, error) {
 		return nil, errors.New("web: bad key")
 	}
 	author := ed25519.NewKeyFromSeed(user)
-	a := &app{hooks: hooks, user: core.PublicKeyOf(author), known: map[core.ID]map[core.ID]bool{}, ready: map[core.ID]bool{},
+	a := &app{hooks: hooks, author: author, user: core.PublicKeyOf(author), known: map[core.ID]map[core.ID]bool{}, ready: map[core.ID]bool{},
 		sites: map[core.ID]shownSite{}, guests: map[core.ID]ed25519.PrivateKey{}}
 	db := &memory{app: a}
 	for _, r := range list(cfg.Get("records"), toGo) {
@@ -140,7 +142,7 @@ func start(args []js.Value) (any, error) {
 		"handle": a.handle, "resume": a.resume, "reconnected": a.reconnected, "spaces": a.spaces, "join": a.join, "create": a.create,
 		"addHosts": a.addHosts, "dropHost": a.dropHost, "append": a.append, "setRole": a.setRole, "view": a.view,
 		"invite": a.invite, "readCodes": a.readCodes, "site": a.site, "siteFile": a.siteFile,
-		"inviteWriter": a.inviteWriter, "ask": a.ask, "askSpace": a.askSpace, "publish": a.publish,
+		"inviteWriter": a.inviteWriter, "ask": a.ask, "askSpace": a.askSpace, "publish": a.publish, "access": a.access,
 	} {
 		api[name] = export(func(args []js.Value) (any, error) {
 			a.mu.Lock()
@@ -295,6 +297,20 @@ func (a *app) reconnected(args []js.Value) (any, error) {
 
 func (a *app) spaces([]js.Value) (any, error) {
 	return toList(a.client.Spaces(), func(id core.ID) any { return id.String() }), nil
+}
+
+// access(space, seed) підписує доведення доступу для іншого вузла цієї людини, помічника (LC-9b).
+func (a *app) access(args []js.Value) (any, error) {
+	space, err := link.ParseKey(args[0].String())
+	if err != nil {
+		return nil, err
+	}
+	seed := toGo(args[1])
+	if len(seed) != ed25519.SeedSize {
+		return nil, errors.New("web: bad key")
+	}
+	sig := core.SignAccess(a.author, space, core.PublicKeyOf(ed25519.NewKeyFromSeed(seed)))
+	return map[string]any{"key": a.user.String(), "sig": hex.EncodeToString(sig[:])}, nil
 }
 
 // join(invite, hosts) відкриває простір. Без хостів лише розбирає посилання й повертає

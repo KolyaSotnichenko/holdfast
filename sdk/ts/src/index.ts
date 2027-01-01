@@ -277,6 +277,14 @@ export class Holdfast {
   }
 
   /**
+   * Доведення доступу для іншого вузла цієї ж людини: за ним хости віддадуть йому приватний
+   * простір (PRIV-5a). nodeSeed це ключ того вузла. Ключа людини вузол не отримує.
+   */
+  async access (space: string, nodeSeed: Uint8Array): Promise<{ key: string, sig: string }> {
+    return await this.#call('access', space, nodeSeed)
+  }
+
+  /**
    * Запрошення: хто його має, може просити доступ, а власник бачить прохання в requests
    * (ACL-9). Незашифрований простір він може ще й читати. Доступне власникові й адмінам.
    */

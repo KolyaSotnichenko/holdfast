@@ -24,7 +24,30 @@ export interface Sharing {
   error?: string
 }
 
+/** Копії власних чатів і сайтів на телефоні (GUI-11…GUI-14). */
+export interface Copies {
+  /** Чи є в застосунку помічник для цього процесора. */
+  supported: boolean
+  on: boolean
+  limit: number
+  /** Ключ вузла помічника. Порожній, доки вимкнено. */
+  seed: string
+  running: boolean
+  /** Коли помічник працював востаннє, мілісекунди. 0, якщо ще ні разу. */
+  at: number
+  bytes: number
+  spaces: Array<{ id: string, state: 'wait' | 'part' | 'full' | 'skip', bytes: number }>
+  error?: string
+}
+
+/** Простір у плані помічника, від найпотрібнішого. */
+export interface Planned { link: string, proofs?: Array<{ key: string, sig: string }> }
+
 interface Methods {
+  'copies.status': { args: object, value: Copies }
+  'copies.on': { args: { limit: number }, value: Copies }
+  'copies.plan': { args: { spaces: Planned[] }, value: Copies }
+  'copies.off': { args: object, value: Copies }
   seeds: { args: object, value: { user: string, node: string } }
   copy: { args: { text: string }, value: null }
   share: { args: { text: string }, value: null }
@@ -38,6 +61,9 @@ const mac = (globalThis as { webkit?: { messageHandlers?: { holdfast?: { postMes
 
 /** Місцем ділиться лише комп'ютер (GUI-6). */
 export const canShare = isApp && mac !== undefined
+
+/** Копії власних просторів тримає лише телефон: комп'ютер є справжнім хостом. */
+export const canKeep = isApp && mac === undefined
 
 const connected: Promise<Ask> | undefined = !isApp ? undefined
   : mac !== undefined ? Promise.resolve(async (method, args) => await mac.postMessage({ method, args: JSON.stringify(args) }))
@@ -81,7 +107,7 @@ export async function seeds (): Promise<{ user: Uint8Array, node: Uint8Array } |
   return { user: bytes(user), node: bytes(node) }
 }
 
-const bytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16))
+export const bytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../g) ?? [], b => parseInt(b, 16))
 
 /** Адреса, яку можна надіслати іншій людині: застосунку в неї може не бути (GUI-4). */
 export const publicUrl = (page: '' | 'site.html', hash: string): string =>
