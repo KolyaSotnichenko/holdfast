@@ -29,6 +29,7 @@ type Host struct {
 	score   map[net.NodeID]int     // мінус один за кожну невалідну операцію (SYNC-2)
 	stopped bool                   // після помилки диска
 	recent  map[string][]time.Time // коли давали згоди новим ключам з цієї адреси (HOST-7b)
+	relayed []relayed              // передані прохання без відповіді (HOST-7f)
 
 	// Origin каже, з якої мережевої адреси прийшов вузол. Порожньо, якщо невідомо: тоді
 	// обмеження на адресу не діє.
@@ -211,6 +212,10 @@ func (h *Host) Handle(from net.NodeID, raw []byte) {
 		h.handleAccess(from, m)
 	case *net.Ask:
 		h.handleAsk(from, m)
+	case *net.AskVia:
+		h.handleAskVia(from, m)
+	case *net.OfferVia:
+		h.handleOfferVia(from, m)
 	case *net.Proof:
 		h.handleProof(from, m)
 	}

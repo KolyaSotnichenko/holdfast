@@ -193,6 +193,12 @@ func (c *Checker) sent(n *Node, m net.Message) {
 		}
 		return
 	}
+	if offer, ok := m.(*net.OfferVia); ok && offer.Host == n.ID {
+		if g, err := core.DecodeGrant(offer.Grant); err == nil {
+			c.consents[n] = append(c.consents[n], consent{grant: g})
+		}
+		return
+	}
 	rec, ok := m.(*net.Receipt)
 	if !ok || n.Host() == nil {
 		return // зловмисник може брехати скільки завгодно

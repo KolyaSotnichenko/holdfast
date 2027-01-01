@@ -22,6 +22,7 @@ func samples() []Message {
 		&Challenge{Space: core.ID{3}, Nonce: [32]byte{5}, IDs: ids, Hold: true},
 		&Proof{Space: core.ID{3}, Nonce: [32]byte{5}, Digests: ids, Promise: true},
 		&Ask{Owner: core.PublicKey{6}}, &Offer{Grant: []byte{7}},
+		&AskVia{Host: NodeID{8}, Owner: core.PublicKey{6}}, &OfferVia{Host: NodeID{8}, Owner: core.PublicKey{6}, Grant: []byte{7}},
 	}
 }
 
