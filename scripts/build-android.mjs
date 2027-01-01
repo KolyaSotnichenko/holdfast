@@ -42,6 +42,20 @@ run('javac', '-nowarn', '-encoding', 'utf8', '-source', '11', '-target', '11', '
 const classes = readdirSync(path.join(work, 'classes'), { recursive: true }).filter(f => f.endsWith('.class')).map(f => path.join('classes', f))
 run(tool('d8'), ...(debug ? ['--debug'] : ['--release']), '--lib', jar, '--min-api', '26', '--output', '.', ...classes)
 run('zip', '-q', 'app.zip', 'classes.dex')
+// Помічник, який тримає копії (LC-9), звичайна програма на Go. Назва як у бібліотеки: інших файлів
+// Android не розпаковує. Для x86_64 (емулятор) Go потребує лінкера з NDK, тому лише в тестах.
+const helper = (abi, arch, extra = {}) => {
+  const file = path.join('lib', abi, 'libholdfast.so')
+  execFileSync('go', ['build', '-trimpath', '-ldflags=-s -w -checklinkname=0', '-o', path.join(work, file), './cmd/holdfast-copies'],
+    { cwd: root, stdio: 'inherit', env: { ...process.env, GOOS: 'android', GOARCH: arch, CGO_ENABLED: '0', ...extra } })
+  run('zip', '-q', 'app.zip', file)
+}
+helper('arm64-v8a', 'arm64')
+if (debug) {
+  const ndk = process.env.ANDROID_NDK_HOME ?? process.env.ANDROID_NDK ?? newest('ndk')
+  const clang = path.join(ndk, 'toolchains/llvm/prebuilt', `${process.platform}-x86_64`, 'bin/x86_64-linux-android26-clang')
+  helper('x86_64', 'amd64', { CGO_ENABLED: '1', CC: clang })
+}
 const apk = path.join(out, `holdfast-${version}${debug ? '-debug' : unsigned ? '-unsigned' : ''}.apk`)
 run(tool('zipalign'), '-f', '-p', '4', 'app.zip', apk)
 if (!unsigned) {

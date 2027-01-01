@@ -6,8 +6,9 @@ import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
 import { act, backButton, confirmed, errorLine, explain, onLeave, page, qrImage, root, show } from './screen.ts'
 import { create } from './start.ts'
-import { canShare, isApp, publicUrl, seeds } from './native.ts'
+import { canKeep, canShare, isApp, publicUrl, seeds } from './native.ts'
 import { sharingRow } from './sharing.ts'
+import { copiesRow, keepAll, used } from './copies.ts'
 import { showPublish, showSite, sites } from './sites.ts'
 
 declare const WORKER: string
@@ -44,7 +45,10 @@ function storageNotice (): HTMLElement {
 
 // --- Список чатів і сайтів ---
 
+const titleOf = (space: string): string => sites.title(space) ?? settings.title(space)
+
 function showHome (): void {
+  keepAll(client, titleOf).catch(() => {}) // стан і помилки показує екран копій
   const chats = client.spaces.filter(space => sites.title(space) === null)
   const own = client.spaces.filter(space => sites.title(space) !== null)
   const list = h('ul', { className: 'list' })
@@ -62,6 +66,7 @@ function showHome (): void {
     h('section', {}, h('h2', {}, 'Створити своє'),
       h('div', { className: 'row' }, h('button', { className: 'button', type: 'button', onclick: showCreate }, 'Створити чат'),
         h('button', { className: 'button', type: 'button', onclick: () => { showPublish(client, showHome) } }, 'Опублікувати сайт'))),
+    ...(canKeep ? [copiesRow(client, titleOf, showHome)] : []),
     ...(canShare ? [h('section', {}, h('h2', {}, 'Цей комп\'ютер'), sharingRow(showHome))] : []),
     h('section', { hidden: own.length === 0 }, h('h2', {}, 'Мої сайти'), h('ul', { className: 'list' }, ...own.map(space => h('li', {},
       h('button', { className: 'chat', type: 'button', onclick: () => { showSite(client, showHome, space) } }, h('b', {}, sites.title(space)!))))))))
@@ -186,6 +191,7 @@ function statusText (v: SpaceView, short: boolean): string {
 }
 
 function showChat (space: string): void {
+  used(space)
   const status = h('div', { className: 'status' }, 'Відкриваю…')
   status.setAttribute('role', 'status')
   const notices = h('div', {})

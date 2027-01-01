@@ -3,9 +3,11 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.github.kolyasotnichenko.holdfast">
   <uses-permission android:name="android.permission.INTERNET" />
   <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+  <!-- Згода тримати копії діє й після перезавантаження (GUI-12). -->
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
   <!-- allowBackup: ключі не копіюються в хмару (GUI-2). -->
   <application android:label="Holdfast" android:icon="@mipmap/icon" android:theme="@style/App" android:allowBackup="false"
-      android:fullBackupContent="false" android:dataExtractionRules="@xml/no_backup" android:usesCleartextTraffic="false">
+      android:fullBackupContent="false" android:dataExtractionRules="@xml/no_backup" android:usesCleartextTraffic="false" android:extractNativeLibs="true">
     <!-- Адреси сторінок нікому не надсилаємо. -->
     <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />
     <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
@@ -35,5 +37,7 @@
         <data android:mimeType="text/plain" />
       </intent-filter>
     </activity>
+    <!-- Запускати його може лише сам Android. -->
+    <service android:name=".CopiesService" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
   </application>
 </manifest>

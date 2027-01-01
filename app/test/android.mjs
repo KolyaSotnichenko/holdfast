@@ -4,10 +4,10 @@
 //   npm run build:app && node scripts/build-android.mjs --debug && node app/test/android.mjs
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
-import { cleanup, dump, log, root, until } from '../../web/test/hosts.mjs'
+import { call, cleanup, dump, log, root, until, work } from '../../web/test/hosts.mjs'
 import { appIntent } from '../../web/src/browser.ts'
 import { DENIED, HOME, network } from './common.mjs'
 
@@ -23,7 +23,7 @@ const quote = s => `'${s.replaceAll("'", "'\\''")}'`
 let failed = false
 let device
 try {
-  const { url, code } = await network()
+  const { hosts, url, code } = await network()
   try { adb('uninstall', PKG) } catch {}
   adb('install', '-r', apk)
   log('встановлено')
@@ -108,6 +108,94 @@ try {
   await page.frameLocator('iframe').getByText('Чужий сайт').waitFor()
   log('посилання з «Поділитися» відкрито')
 
+  // --- Копії власних чатів і сайтів (T-HELP-7…T-HELP-9) ---
+
+  const KEEP = 'Тримати копії моїх чатів і сайтів'
+  const helper = () => { try { return sh('pidof libholdfast.so').trim() !== '' } catch { return false } }
+  const jobs = () => (sh(`dumpsys jobscheduler ${PKG}`).match(new RegExp(`JOB #\\S+: \\S+ ${PKG}/`, 'g')) ?? []).length
+  const power = on => { sh(on ? 'dumpsys battery set ac 1 && dumpsys battery set status 2' : 'dumpsys battery unplug') }
+  // Запускає роботу лише тоді, коли Android вважає її умови виконаними.
+  const ask = () => { try { return sh(`cmd jobscheduler run -s ${PKG} 1`) } catch (err) { return String(err.stdout) } }
+  const copies = () => { try { return JSON.parse(sh(`run-as ${PKG} cat no_backup/copies/status`)) } catch { return { spaces: [], at: 0 } } }
+  const allFull = () => { const { spaces } = copies(); return spaces.length === 2 && spaces.every(s => s.state === 'full') }
+  const runs = async (what, done) => { await until(what, 180_000, async () => { if (done()) return true; if (!helper()) ask(); await new Promise(resolve => setTimeout(resolve, 2_000)) }) }
+
+  power(true)
+  stop()
+  await start()
+  const row = page.getByRole('button', { name: KEEP })
+  await row.waitFor()
+  assert.deepEqual(sh(`run-as ${PKG} ls no_backup`).trim().split(/\s+/), ['keys'])
+  assert.equal(jobs(), 0, 'a job is scheduled before consent')
+  await row.click()
+  await button('Погоджуюся тримати копії, до 100 МБ').waitFor()
+  shot('copies-consent')
+  await button('Погоджуюся тримати копії, до 100 МБ').click()
+  await until('both copies', 180_000, allFull)
+  await page.getByText('повна копія').nth(1).waitFor()
+  shot('copies')
+  const plan = sh(`run-as ${PKG} cat no_backup/copies/plan`)
+  assert.ok(!sh(`run-as ${PKG} sh -c ${quote('strings no_backup/copies/data/data.db 2>/dev/null || cat no_backup/copies/data/data.db')}`).includes('Привіт із застосунку'), 'the chat is stored in the clear')
+  assert.ok(plan.includes('proofs'), 'no proof for the private chat')
+  log('після згоди телефон має повні копії чату й сайту')
+
+  // Застосунок закрито, сайт змінюється без нього.
+  sh('input keyevent KEYCODE_HOME')
+  sh(`am kill ${PKG}`)
+  const before = copies().bytes
+  const content = path.join(work, 'site')
+  writeFileSync(path.join(content, 'new.txt'), 'нове '.repeat(2_000))
+  call('site', 'update', code, content, '--dir', path.join(work, 'me'), '--viewer', `${HOME}site.html`)
+  await runs('the new version on the phone', () => allFull() && copies().bytes > before + 5_000)
+  log('копія оновилася, коли застосунок закрито')
+
+  // Обидва хости втратили диски, а авторів немає на зв'язку: чат автора на телефоні закрито.
+  await until('the helper is idle', 60_000, () => !helper())
+  const had = hosts.map(h => h.read().spaces.map(s => [s.space, s.ops]).sort())
+  for (const h of hosts) { await h.kill(); rmSync(path.join(h.dir, 'data.db')) }
+
+  // Хости мовчать, тож помічник чекає на них, і видно, як його зупиняє зникла умова.
+  await runs('the helper waits for the hosts', helper)
+  power(false)
+  await until('the helper stops without the charger', 60_000, () => !helper())
+  ask()
+  await new Promise(resolve => setTimeout(resolve, 5_000))
+  assert.ok(!helper(), 'the helper works without the charger')
+  power(true)
+  const wifi = sh('cmd netpolicy list wifi-networks').match(/^"?([^;"\n]+)"?;/m)?.[1]
+  assert.ok(wifi !== undefined, 'no Wi-Fi network')
+  await runs('the helper is back', helper)
+  sh(`cmd netpolicy set metered-network ${quote(wifi)} true`)
+  await until('the helper stops in a metered network', 60_000, () => !helper())
+  ask()
+  await new Promise(resolve => setTimeout(resolve, 5_000))
+  assert.ok(!helper(), 'the helper works in a metered network')
+  sh(`cmd netpolicy set metered-network ${quote(wifi)} false`)
+  log('без зарядки й у лімітній мережі помічник не працює')
+
+  // Після перезавантаження згода діє далі, а застосунок ніхто не відкривав.
+  await device.close()
+  adb('reboot')
+  adb('wait-for-device')
+  await until('the phone is back', 180_000, () => { try { return sh('getprop sys.boot_completed').trim() === '1' } catch { return false } })
+  await until('the job after the reboot', 60_000, () => jobs() > 0)
+  await Promise.all(hosts.map(h => h.start()))
+  power(true)
+  const same = () => hosts.every((h, i) => JSON.stringify((h.read().spaces ?? []).map(s => [s.space, s.ops]).sort()) === JSON.stringify(had[i]))
+  await runs('the hosts have everything back', same)
+  log('хости втратили диски, а телефон повернув їм чат і сайт')
+
+  ;[device] = await android.devices()
+  device.setDefaultTimeout(60_000)
+  await start()
+  await page.getByRole('button', { name: KEEP }).click()
+  await button('Вимкнути й стерти копії').click()
+  await page.getByText('Погоджуюся тримати копії').waitFor()
+  assert.equal(jobs(), 0, 'a job is left after turning off')
+  assert.ok(!helper())
+  sh('dumpsys battery reset')
+  log('вимкнено, копії стерто')
+
   // Дані сторінки стерто, а ключ той самий.
   stop()
   await start()
@@ -135,7 +223,7 @@ try {
   console.error(err)
   try {
     const lines = adb('logcat', '-d', '-b', 'main,system,crash').split('\n')
-    console.error(lines.filter(l => /holdfast|chromium|AndroidRuntime|WebView|DEBUG|lowmemory|Killing/i.test(l)).slice(-250).join('\n'))
+    console.error(lines.filter(l => /holdfast|chromium|AndroidRuntime|WebView|JobScheduler|DEBUG|lowmemory|Killing/i.test(l)).slice(-250).join('\n'))
     mkdirSync(shots ?? dist, { recursive: true })
     writeFileSync(path.join(shots ?? dist, 'android-failed.png'), execFileSync('adb', ['exec-out', 'screencap', '-p'], { maxBuffer: 64 << 20 }))
   } catch {}

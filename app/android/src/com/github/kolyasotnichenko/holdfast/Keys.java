@@ -81,7 +81,7 @@ final class Keys {
     if (!temp.renameTo(file)) throw new IOException("cannot save the keys");
   }
 
-  private static String seed() {
+  static String seed() {
     byte[] raw = new byte[32];
     new SecureRandom().nextBytes(raw);
     StringBuilder hex = new StringBuilder();
