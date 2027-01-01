@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	gosync "sync"
 	"syscall/js"
@@ -504,13 +505,28 @@ func (a *app) ask(args []js.Value) (any, error) {
 	return nil, a.client.Ask(space, guest, args[1].String())
 }
 
-// askSpace(hosts) просить у хостів місце (HOST-7a). Кожна відповідь це подія offer.
+// maxAsked обмежує, у скількох знайомих хостів просимо місце.
+const maxAsked = 16
+
+// askSpace(hosts, except) просить місце у hosts і в хостів відкритих просторів, крім except
+// (HOST-7a, HOST-7f). Повертає всіх, кого спитав. Кожна згода чи відмова це подія offer.
 func (a *app) askSpace(args []js.Value) (any, error) {
 	hosts, err := parseKeys(args[0])
-	for _, h := range hosts {
-		a.client.AskSpace(h)
+	if err != nil {
+		return nil, err
 	}
-	return nil, err
+	except, err := parseKeys(args[1])
+	if err != nil {
+		return nil, err
+	}
+	var ask []net.NodeID
+	for _, h := range append(hosts, a.client.Acquaintances()...) {
+		if len(ask) < maxAsked && !slices.Contains(except, h) && !slices.Contains(ask, h) {
+			ask = append(ask, h)
+		}
+	}
+	a.client.AskSpace(ask...)
+	return toList(ask, func(h net.NodeID) any { return h.String() }), nil
 }
 
 // publish(space, files) дописує нову версію сайту. false означає, що змін немає.

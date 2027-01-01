@@ -126,8 +126,8 @@ type RawView = Omit<SpaceView, 'entries'> & {
   records: Array<{ id: string, author?: string, payload?: string, effective: boolean }>
 }
 
-const MAX_ASKED = 16 // стільки знайомих хостів питаємо про місце
 const MAX_OFFERS = 5 // хостів у новому просторі: 3 копії й запас
+const COPIES = 3
 const OFFER_TIMEOUT = 12_000
 const OFFER_REST = 1_500 // стільки чекаємо решту після першої згоди
 
@@ -197,47 +197,58 @@ export class Holdfast {
   }
 
   /**
-   * Просить у знайомих хостів місце для цього користувача й повертає коди згоди (HOST-7).
+   * Просить у знайомих хостів місце для цього користувача (HOST-7, HOST-7f). Повертає коди згоди:
+   * near від хостів, з якими є з'єднання, і far від тих, хто відповів через інший хост.
    * Кидає no_hosts, якщо жодного хоста ще не знає, і no_space, якщо ніхто не дав.
    */
-  async offers (except: string[] = []): Promise<string[]> {
-    const hosts = this.#network!.known().filter(h => !except.includes(h)).slice(0, MAX_ASKED)
-    if (hosts.length === 0) throw new HoldfastError('no known hosts', 'no_hosts')
-    const codes: string[] = []
-    const waiting = new Set(hosts)
+  async offers (except: string[] = []): Promise<{ near: string[], far: string[] }> {
+    const answers = new Map<string, string>()
+    let asked: string[] | undefined
+    const given = (): Array<[string, string]> => [...answers].filter(([, code]) => code !== '')
     await new Promise<void>((resolve, reject) => {
       let timer = setTimeout(() => { done() }, OFFER_TIMEOUT)
       const done = (): void => { clearTimeout(timer); this.#offers.delete(take); resolve() }
+      const check = (): void => { if (asked?.every(h => answers.has(h)) === true || given().length === MAX_OFFERS) done() }
       const take = (host: string, code: string): void => {
-        if (!waiting.delete(host)) return
-        if (code !== '' && codes.push(code) === 1) {
+        // Згода через посередника може випередити пряму відповідь, а відмова її не скасовує.
+        const first = code !== '' && given().length === 0
+        if (!answers.get(host)) answers.set(host, code)
+        if (first) {
           clearTimeout(timer)
           timer = setTimeout(done, OFFER_REST)
         }
-        if (waiting.size === 0 || codes.length === MAX_OFFERS) done()
+        check()
       }
       this.#offers.add(take)
-      this.#call('askSpace', hosts).catch((err: Error) => { done(); reject(err) })
+      this.#call<string[]>('askSpace', this.#network!.known(), except).then(list => { asked = list; check() })
+        .catch((err: Error) => { done(); reject(err) })
     })
-    if (codes.length === 0) throw new HoldfastError('no host gives space', 'no_space')
-    return codes
+    if (asked?.length === 0) throw new HoldfastError('no known hosts', 'no_hosts')
+    if (given().length === 0) throw new HoldfastError('no host gives space', 'no_space')
+    const connected = this.#network!.connected()
+    const codes = (near: boolean): string[] => given().filter(([host]) => connected.includes(host) === near).map(([, code]) => code)
+    return { near: codes(true), far: codes(false) }
   }
 
-  /** Місце в знайомих хостів разом із тим, яке застосунок уже має. */
-  async #ask (extra: string[]): Promise<string[]> {
-    if (extra.length === 0) return await this.offers()
+  /** Місце в знайомих хостів разом із тим, яке застосунок уже має. direct: скільки з них досяжні напряму. */
+  async #ask (extra: string[]): Promise<{ hosts: string[], direct: number }> {
     const { hosts } = await this.#call<{ hosts: string[] }>('readCodes', extra)
-    return [...extra, ...await this.offers(hosts)]
+    const { near, far } = await this.offers(hosts)
+    const direct = [...extra, ...near]
+    // Самі лише недосяжні хости простору не отримають: віддати його їм нема через кого.
+    if (direct.length === 0) throw new HoldfastError('no reachable host gives space', 'no_space')
+    return { hosts: [...direct, ...far.slice(0, Math.max(0, COPIES - direct.length))], direct: direct.length } // HOST-7g
   }
 
   /** Створює простір і повертає його id. */
   async create (o: CreateOptions = {}): Promise<string> {
-    const hosts = o.hosts ?? await this.#ask(o.extra ?? [])
-    const nodes = await this.#learn(hosts)
-    const copies = o.copies ?? Math.min(3, nodes)
+    const own = o.hosts ?? o.extra ?? []
+    if (own.length > 0) await this.#learn(own)
+    const { hosts, direct } = o.hosts !== undefined ? { hosts: o.hosts, direct: o.hosts.length } : await this.#ask(o.extra ?? [])
+    const copies = o.copies ?? Math.min(COPIES, hosts.length)
     const space = await this.#call<string>('create', {
       copies,
-      receipts: o.receipts ?? (copies < 3 ? 1 : 2),
+      receipts: o.receipts ?? (copies < COPIES || direct < 2 ? 1 : 2),
       open: o.open ?? false,
       private: o.private ?? !(o.open === true || o.rules !== undefined),
       module: o.rules ?? new Uint8Array(),
@@ -361,11 +372,11 @@ export class Holdfast {
     return await this.#call('siteFile', space, version, path)
   }
 
-  /** Читає адреси з кодів згоди. Повертає кількість хостів. */
-  async #learn (codes: string[]): Promise<number> {
+  /** Читає адреси з кодів згоди. */
+  async #learn (codes: string[]): Promise<void> {
     const { addrs, hosts } = await this.#call<{ addrs: string[], hosts: string[] }>('readCodes', codes)
     this.#addAddrs(addrs)
-    return this.#usable(hosts).length
+    this.#usable(hosts)
   }
 
   #addAddrs (addrs: Array<string | Uint8Array>): string[] {
