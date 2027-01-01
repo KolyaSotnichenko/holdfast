@@ -95,7 +95,7 @@ export function showSite (client: Holdfast, home: () => void, space: string, not
       ? 'На хості закінчилося місце для вашого сайту. Решту файлів він не прийняв.'
       : v.unsaved > 0
         ? `Надсилаю на хости: ${Math.floor((1 - v.unsaved / most) * 100)} %. Не закривайте сторінку.${v.online ? '' : ' Чекаю на зв\'язок.'}`
-        : v.version === '' ? (v.ready ? 'Сайту ще немає.' : 'Шукаю хости…')
+        : v.version === '' ? (v.ready ? 'Сайту ще немає.' : 'З\'єднуюся…')
           : `Опубліковано${v.copies > 0 ? `, ${copiesText(v.copies)}` : ''}.`
     // Чесно кажемо, скільки втрат сайт переживе (D-42).
     few.hidden = v.unsaved > 0 || v.version === '' || v.hosts.length > 1

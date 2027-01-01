@@ -8,6 +8,7 @@ import { mkdirSync, readdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import path from 'node:path'
 import { cleanup, dump, log, root, until } from '../../web/test/hosts.mjs'
+import { appIntent } from '../../web/src/browser.ts'
 import { DENIED, HOME, network } from './common.mjs'
 
 const { _android: android } = createRequire(import.meta.url)('playwright')
@@ -94,6 +95,13 @@ try {
   await button('Запросити').click()
   await page.locator('.qr').waitFor()
   await button('Назад').click()
+
+  // Кнопка «Відкрити в застосунку» на сторінці в браузері (T-GUI-11).
+  sh(`am start -W ${quote(appIntent(code, HOME).replace('//chat#', '//site#'))}`)
+  await page.frameLocator('iframe').getByText('Чужий сайт').waitFor()
+  await page.evaluate(() => { location.href = './index.html' })
+  await page.getByRole('heading', { name: 'Чати' }).waitFor()
+  log('кнопка з браузера відкриває застосунок')
 
   // «Поділитися» з іншої програми: звичайна адреса сторінки посеред тексту.
   sh(`am start -W -a android.intent.action.SEND -t text/plain --es android.intent.extra.TEXT ${quote(`Дивись: ${url}`)} ${PKG}`)

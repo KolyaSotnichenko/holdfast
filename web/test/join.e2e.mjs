@@ -155,6 +155,20 @@ try {
   assert.equal(await ivan.evaluate(() => location.hash), '', 'ключ запрошення не лишається в адресі')
   assert.equal(await ivan.getByLabel('Повідомлення').count(), 0)
   assert.equal(await ivan.locator('.msg').count(), 0, 'без дозволу читати нічого')
+  // T-JOIN-6: що робити далі, видно одразу, навіть якщо вийти зі чату або перезавантажити сторінку.
+  await ivan.locator('.status').getByText('Ви ще не в чаті').waitFor()
+  if (engine === 'chromium') {
+    const intent = await ivan.getByRole('link', { name: 'Відкрити в застосунку' }).getAttribute('href')
+    assert.ok(intent.startsWith(`intent://chat#${invite.split('#')[1]}#Intent;`))
+  }
+  for (const leave of [() => button(ivan, 'До списку чатів').tap(), () => ivan.reload()]) {
+    await leave()
+    await ivan.getByRole('button', { name: /Чат .*Натисніть, щоб попросити доступ/ }).waitFor({ timeout: 10_000 })
+  }
+  // T-GUI-11: застосунку на телефоні немає, і браузер повернув людину сюди.
+  await ivan.goto(invite.replace('#', '?app=none#'))
+  await ivan.getByText('Застосунку Holdfast на цьому телефоні немає').waitFor()
+  assert.equal(await ivan.evaluate(() => location.search), '')
   await ivan.getByLabel('Щоб увійти в чат, назвіться').fill('Іван')
   await shot(ivan, '6-newcomer')
   await button(ivan, 'Попросити доступ').tap()
@@ -166,7 +180,7 @@ try {
 
   // Після перезавантаження прохання не губиться й удруге не просить.
   await ivan.reload()
-  await ivan.getByRole('button', { name: /Чат / }).tap()
+  await ivan.getByRole('button', { name: /Чат .*Чекаємо, доки вас впустять/ }).tap()
   await ivan.getByText('Прохання надіслано').waitFor()
   await button(olya, 'Дозволити').tap()
   const allowed = Date.now()
