@@ -56,9 +56,9 @@ type HelperSpace struct {
 const (
 	fileSkipped = "skipped"
 
-	helperTick = time.Second
-	// Хости, які мовчать, чекати довго не варто: наступний запуск спробує знову.
-	helperPatience = 2 * time.Minute
+	helperLooks = 10 // стільки разів за один Heartbeat помічник дивиться на стан копій
+	// Стільки Heartbeat чекаємо на хости, які мовчать: наступний запуск спробує знову.
+	helperPatience = 12
 )
 
 // HelperFiles це назви всіх файлів, які помічник створює у своїй теці.
@@ -227,9 +227,9 @@ func spaceOf(text string) (core.ID, error) {
 // Run працює, доки всі копії звірено, вийшов час limit або закрито stop. report отримує стан
 // щоразу, як той змінився.
 func (h *Helper) Run(limit time.Duration, stop <-chan struct{}, report func(HelperStatus)) error {
-	patience := helperPatience * h.opts.Replica.Heartbeat / replica.DefaultConfig.Heartbeat
+	patience := helperPatience * h.opts.Replica.Heartbeat
 	started, last := time.Now(), ""
-	tick := time.NewTicker(helperTick * h.opts.Replica.Heartbeat / replica.DefaultConfig.Heartbeat)
+	tick := time.NewTicker(h.opts.Replica.Heartbeat / helperLooks)
 	defer tick.Stop()
 	for {
 		var s HelperStatus
