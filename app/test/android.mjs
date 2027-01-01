@@ -152,7 +152,7 @@ try {
   // Обидва хости втратили диски, а авторів немає на зв'язку: чат автора на телефоні закрито.
   await until('the helper is idle', 60_000, () => !helper())
   const had = hosts.map(h => h.read().spaces.map(s => [s.space, s.ops]).sort())
-  for (const h of hosts) { await h.kill(); rmSync(path.join(h.dir, 'data.db')) }
+  for (const h of hosts) { await h.kill(); rmSync(path.join(h.dir, 'host/data.db')) }
 
   // Хости мовчать, тож помічник чекає на них, і видно, як його зупиняє зникла умова. Тут усе
   // запускає й зупиняє сам Android: у плані бракує одного простору, застосунок його повертає
