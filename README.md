@@ -107,7 +107,7 @@ go test ./internal/core -run TestACL2ConcurrentRevocationWins -v
 3. [docs/SPEC.md](docs/SPEC.md): точні вимоги, джерело правди.
 4. [docs/ROADMAP.md](docs/ROADMAP.md): що робимо зараз і що потім.
 5. [docs/TEST_PLAN.md](docs/TEST_PLAN.md): тести й критерії приймання.
-6. [docs/results/M1.md](docs/results/M1.md): що показав симулятор, із графіками. [docs/results/M2.md](docs/results/M2.md): що показали справжні процеси. [docs/results/internet.md](docs/results/internet.md): перша проба через інтернет. [docs/results/M3.md](docs/results/M3.md): чат у браузері. [docs/results/M4a.md](docs/results/M4a.md): застосунок.
+6. [docs/results/M1.md](docs/results/M1.md): що показав симулятор, із графіками. [docs/results/M2.md](docs/results/M2.md): що показали справжні процеси. [docs/results/internet.md](docs/results/internet.md): перша проба через інтернет. [docs/results/M3.md](docs/results/M3.md): чат у браузері. [docs/results/M4a.md](docs/results/M4a.md): застосунок. [docs/results/M6a.md](docs/results/M6a.md): копії на телефоні.
 
 За потреби: [рішення та їхня ціна](docs/DECISIONS.md), [прогалини у SPEC](docs/SPEC_QUESTIONS.md), [дослідження й книги](docs/SOURCES.md).
 
