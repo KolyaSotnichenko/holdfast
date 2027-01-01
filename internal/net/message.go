@@ -114,6 +114,20 @@ type Ask struct{ Owner core.PublicKey }
 // Offer відповідає на Ask підписаною згодою. Порожній Grant означає відмову.
 type Offer struct{ Grant []byte }
 
+// AskVia просить посередника передати прохання хосту Host, а від посередника це саме
+// прохання (HOST-7f).
+type AskVia struct {
+	Host  NodeID
+	Owner core.PublicKey
+}
+
+// OfferVia несе згоду хоста Host тим самим шляхом назад. Відмов не буває.
+type OfferVia struct {
+	Host  NodeID
+	Owner core.PublicKey
+	Grant []byte
+}
+
 func (*Ping) Protocol() Protocol      { return ProtoHost }
 func (*Pong) Protocol() Protocol      { return ProtoHost }
 func (*Heads) Protocol() Protocol     { return ProtoSync }
@@ -125,6 +139,8 @@ func (*Challenge) Protocol() Protocol { return ProtoAudit }
 func (*Proof) Protocol() Protocol     { return ProtoAudit }
 func (*Ask) Protocol() Protocol       { return ProtoConsent }
 func (*Offer) Protocol() Protocol     { return ProtoConsent }
+func (*AskVia) Protocol() Protocol    { return ProtoConsent }
+func (*OfferVia) Protocol() Protocol  { return ProtoConsent }
 func (*Access) Protocol() Protocol    { return ProtoSync } // той самий потік, що й Heads: прийде раніше за них
 
 func (*Ping) Name() string      { return "ping" }
@@ -137,6 +153,8 @@ func (*Challenge) Name() string { return "challenge" }
 func (*Proof) Name() string     { return "proof" }
 func (*Ask) Name() string       { return "ask" }
 func (*Offer) Name() string     { return "offer" }
+func (*AskVia) Name() string    { return "ask via" }
+func (*OfferVia) Name() string  { return "offer via" }
 func (*Access) Name() string    { return "access" }
 
 func (m *Ops) Name() string {
@@ -162,6 +180,8 @@ func (*Proof) tag() uint64     { return 9 }
 func (*Ask) tag() uint64       { return 10 }
 func (*Offer) tag() uint64     { return 11 }
 func (*Access) tag() uint64    { return 12 }
+func (*AskVia) tag() uint64    { return 13 }
+func (*OfferVia) tag() uint64  { return 14 }
 
 func (m *Ping) code(c *codec) { m.State.code(c) }
 func (m *Pong) code(c *codec) { m.State.code(c) }
@@ -222,6 +242,17 @@ func (m *Access) code(c *codec) {
 func (m *Ask) code(c *codec)   { c.fixed(m.Owner[:]) }
 func (m *Offer) code(c *codec) { c.blob(&m.Grant) }
 
+func (m *AskVia) code(c *codec) {
+	c.fixed(m.Host[:])
+	c.fixed(m.Owner[:])
+}
+
+func (m *OfferVia) code(c *codec) {
+	c.fixed(m.Host[:])
+	c.fixed(m.Owner[:])
+	c.blob(&m.Grant)
+}
+
 // Encode кодує повідомлення: тип, а за ним поля в сталому порядку.
 func Encode(m Message) []byte {
 	c := codec{out: cbor.AppendHead(nil, cbor.MajorUint, m.tag())}
@@ -258,6 +289,10 @@ func Decode(raw []byte) (Message, error) {
 		m = new(Offer)
 	case 12:
 		m = new(Access)
+	case 13:
+		m = new(AskVia)
+	case 14:
+		m = new(OfferVia)
 	default:
 		return nil, fmt.Errorf("%w: type %d", ErrMessage, tag)
 	}
@@ -283,7 +318,7 @@ func ProtocolOf(raw []byte) Protocol {
 		return ProtoStore
 	case tag == 8 || tag == 9:
 		return ProtoAudit
-	case tag == 10 || tag == 11:
+	case tag == 10 || tag == 11 || tag == 13 || tag == 14:
 		return ProtoConsent
 	}
 	return ""

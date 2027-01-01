@@ -400,7 +400,11 @@ func (c *Client) Handle(from net.NodeID, raw []byte) {
 			}
 		}
 	case *net.Offer:
-		c.handleOffer(from, m)
+		c.handleOffer(from, m.Grant)
+	case *net.OfferVia:
+		if len(m.Grant) > 0 {
+			c.handleOffer(m.Host, m.Grant)
+		}
 	case *net.Proof:
 		if sp := c.spaces[m.Space]; sp != nil && sp.Graph() != nil {
 			c.auditor.proof(from, sp.Graph(), m)

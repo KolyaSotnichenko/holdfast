@@ -208,6 +208,34 @@ try {
   site3.close()
   log('новачок опублікував сайт із головної сторінки')
 
+  // T-OFFER-6: до другого хоста цей телефон не дістається, як до комп'ютера за роутером. Місце там
+  // він просить через перший, і новий чат має копію в обох.
+  const far = await phone('Здалеку')
+  await far.addInitScript(port => {
+    const set = RTCPeerConnection.prototype.setRemoteDescription
+    RTCPeerConnection.prototype.setRemoteDescription = async function (d) {
+      if (d.sdp.includes(` ${port} `)) { globalThis.blocked = true; throw new Error('unreachable') }
+      return await set.call(this, d)
+    }
+  }, hosts[1].port)
+  await far.goto(first)
+  await far.frameLocator('iframe').getByText('Чужий сайт').waitFor({ timeout: 30_000 })
+  await far.getByRole('link', { name: 'Зробити свій' }).click()
+  await button(far, 'Назад').tap()
+  await button(far, 'Створити чат').tap()
+  const wanted = Date.now()
+  await button(far, 'Створити').tap()
+  await button(far, 'Запросити людей').waitFor({ timeout: 20_000 })
+  const waited = Date.now() - wanted
+  assert.equal(await far.evaluate(() => globalThis.blocked), true, 'the second host was reachable')
+  await far.getByLabel('Як вас підписувати?').fill('Здалеку')
+  await write(far, 'Є хто?')
+  await message(far, 'Є хто?', 'saved')
+  const id = (await far.getByRole('heading', { level: 1 }).textContent()).split(' ')[1]
+  for (const h of hosts) await until(`copy on ${h.dir}`, 20_000, () => h.read().spaces.some(s => s.space.startsWith(id)))
+  await far.close()
+  log(`чат із копією на недосяжному хості створено за ${(waited / 1000).toFixed(1)} с`)
+
   // T-UPD: вийшла нова збірка. Хто щойно відкрив запрошення, одразу потрапляє в неї з тим самим
   // запрошенням. Хто вже щось робить, отримує кнопку, а набране лишається.
   const release = path.join(work, 'release')

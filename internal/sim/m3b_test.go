@@ -231,6 +231,178 @@ func TestOFFER2LimitPerAddress(t *testing.T) {
 	}
 }
 
+// relayWorld це сервер, ноутбук за NAT і власник, який створив спільний приватний чат на обох.
+// Телефон отримав доступ до чату, але до ноутбука не дістається.
+func relayWorld(t *testing.T) (w *World, server, laptop, phone *Node, space core.ID) {
+	t.Helper()
+	w = NewWorld(1)
+	server, laptop = w.AddHost("server"), w.AddHost("laptop")
+	owner := w.AddClient("owner")
+	phone = w.AddClient("phone")
+	for _, n := range []*Node{server, laptop, owner, phone} {
+		w.Start(n)
+	}
+	for _, h := range []*Node{server, laptop} {
+		h.Host().SetOffer(replica.Offer{Quota: 1 << 20, Total: 1 << 30})
+	}
+	w.Cut(phone, laptop)
+	w.Cut(laptop, phone)
+	space, err := owner.Client().CreateSpace(core.Manifest{R: 2, W: 1, Private: true}, nil, offers(t, w, owner, server, laptop))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Client().Append(space, core.KindACL, core.ACLChange{Key: phone.Author(), Role: core.RoleWriter}.Encode()); err != nil {
+		t.Fatal(err)
+	}
+	if !w.RunUntil(time.Minute, func() bool { st, _ := owner.Client().Status(space); return st.Copies == 2 }) {
+		t.Fatal("the shared space has no two copies")
+	}
+	phone.Client().Open(space, []net.NodeID{server.ID})
+	if !w.RunUntil(time.Minute, func() bool {
+		sp := phone.Client().Space(space)
+		return sp.Graph() != nil && len(sp.Graph().Pool()) == 2 && !sp.Syncing()
+	}) {
+		t.Fatal("the phone does not see the shared space")
+	}
+	return w, server, laptop, phone, space
+}
+
+// T-OFFER-3 (HOST-7f): телефон не дістається ноутбука, але новий чат має копію і там.
+func TestOFFER3SpaceThroughACommonHost(t *testing.T) {
+	w, server, laptop, phone, _ := relayWorld(t)
+	got := offers(t, w, phone, server, laptop)
+	if len(got) != 2 {
+		t.Fatalf("%d grants, want 2", len(got))
+	}
+	id, err := phone.Client().CreateSpace(core.Manifest{R: 2, W: 1, Private: true}, nil, got)
+	if err != nil {
+		t.Fatal(err)
+	}
+	op, err := phone.Client().Append(id, core.KindData, []byte("привіт"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !w.RunUntil(time.Minute, func() bool { return server.Disk.Has(id, op.ID()) && laptop.Disk.Has(id, op.ID()) }) {
+		t.Error("the laptop has no copy")
+	}
+	if !w.RunUntil(15*time.Minute, func() bool { total, _ := phone.Client().Queued(id); return total == 0 }) {
+		t.Error("the phone never stops sending")
+	}
+	if err := w.Check.Err(); err != nil {
+		t.Error(err)
+	}
+}
+
+// T-OFFER-4 (HOST-7f): через посередника просять лише знайомі, і підробити згоду він не може.
+func TestOFFER4RelayServesOnlyAcquaintances(t *testing.T) {
+	w, server, laptop, phone, space := relayWorld(t)
+	far := w.AddHost("far") // хост, з яким спільного простору немає
+	stranger := w.AddClient("stranger")
+	w.Start(far)
+	w.Start(stranger)
+	far.Host().SetOffer(replica.Offer{Quota: 1 << 20, Total: 1 << 30})
+	asked := 0
+	w.Filter = func(from, to *Node, m net.Message) net.Message {
+		if via, ok := m.(*net.AskVia); ok && from == server && to.ID == via.Host {
+			asked++
+		}
+		return m
+	}
+	var got []*core.Grant
+	for _, c := range []*Node{phone, stranger} {
+		c.Client().OnOffer = func(_ net.NodeID, g *core.Grant) { got = append(got, g) }
+	}
+	ask := func(from, via *Node, host net.NodeID) {
+		via.Host().Handle(from.ID, net.Encode(&net.AskVia{Host: host, Owner: from.Author()}))
+		w.Run(10 * time.Second)
+	}
+	ask(stranger, server, laptop.ID) // не може читати спільного чату
+	ask(phone, server, far.ID)       // спільного простору з ним немає
+	if asked != 0 || got != nil {
+		t.Errorf("the relay passed %d requests, %d grants", asked, len(got))
+	}
+	ask(stranger, laptop, laptop.ID) // посередник не з нашого пулу
+	if got != nil {
+		t.Error("the host answered a foreign relay")
+	}
+	ask(phone, server, laptop.ID)
+	if asked != 1 || len(got) != 1 || got[0].Host() != laptop.ID || got[0].Owner != phone.Author() {
+		t.Fatalf("the acquaintance got %v after %d requests", got, asked)
+	}
+
+	// Посередник підсовує власну згоду як чужу, а потім згоду для іншого.
+	mine := w.Consent(server, core.GrantTerms{Owner: phone.Author()})
+	other := w.Consent(laptop, core.GrantTerms{Owner: stranger.Author()})
+	for _, g := range []*core.Grant{mine, other} {
+		phone.Client().Handle(server.ID, net.Encode(&net.OfferVia{Host: laptop.ID, Owner: phone.Author(), Grant: g.Encode()}))
+	}
+	// Відповідь, якої ніхто не чекає, посередник не передає.
+	server.Host().Handle(laptop.ID, net.Encode(&net.OfferVia{Host: laptop.ID, Owner: phone.Author(), Grant: got[0].Encode()}))
+	w.Run(10 * time.Second)
+	if len(got) != 1 {
+		t.Errorf("the client took a forged or unexpected grant: %d", len(got))
+	}
+
+	// Ноутбук заснув: посередник це знає й марно не чекає.
+	w.Crash(laptop)
+	w.Run(2 * time.Minute)
+	ask(phone, server, laptop.ID)
+	if asked != 1 {
+		t.Error("the relay asks a host that is down")
+	}
+	_ = space
+}
+
+// T-OFFER-4: скільки прохань без відповіді тримає посередник і з чиєї адреси їх рахує хост.
+func TestOFFER4RelayLimits(t *testing.T) {
+	w, server, laptop, phone, _ := relayWorld(t)
+	laptop.Host().Origin = func(n net.NodeID) string { return n.String() }
+	passed, given := 0, 0
+	w.Filter = func(from, _ *Node, m net.Message) net.Message {
+		switch m.(type) {
+		case *net.AskVia:
+			passed++
+		case *net.OfferVia:
+			if from == laptop {
+				given++
+			}
+		}
+		return m
+	}
+	for i := range 20 {
+		server.Host().Handle(phone.ID, net.Encode(&net.AskVia{Host: laptop.ID, Owner: core.PublicKey{byte(i + 1)}}))
+	}
+	if passed != 8 {
+		t.Errorf("the relay passed %d requests of one node, want 8", passed)
+	}
+	w.Run(time.Minute)
+	if given != 5 {
+		t.Errorf("%d new grants through one relay, want 5", given)
+	}
+	server.Host().Handle(phone.ID, net.Encode(&net.AskVia{Host: laptop.ID, Owner: core.PublicKey{99}}))
+	if passed != 9 {
+		t.Error("old requests still take room")
+	}
+}
+
+// T-OFFER-5: сервер старої версії губить AskVia, а пряме прохання до нього працює.
+func TestOFFER5OldRelay(t *testing.T) {
+	w, server, laptop, phone, _ := relayWorld(t)
+	w.Filter = func(_, _ *Node, m net.Message) net.Message {
+		if _, ok := m.(*net.AskVia); ok {
+			return nil
+		}
+		return m
+	}
+	var got []*core.Grant
+	phone.Client().OnOffer = func(_ net.NodeID, g *core.Grant) { got = append(got, g) }
+	phone.Client().AskSpace(server.ID, laptop.ID)
+	w.Run(time.Minute)
+	if len(got) != 1 || got[0].Host() != server.ID {
+		t.Errorf("got %v, want one grant of the server", got)
+	}
+}
+
 // T-SYNC-4a: перший чужий запис у щойно створеному просторі доходить до власника одразу, а
 // не після чергової звірки голів.
 func TestSYNC4aOwnerOfNewSpaceIsSubscribedAtOnce(t *testing.T) {
