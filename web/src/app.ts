@@ -1,6 +1,6 @@
 // Чат Holdfast у браузері. Застосунок лише показує простір, усе інше робить SDK.
 import { type Entry, Holdfast, type SpaceView } from 'holdfast-sdk'
-import { insideApp, isApple } from './browser.ts'
+import { appIntent, insideApp, isAndroid, isApple } from './browser.ts'
 import { copy, h, iconButton, pageWorker, share, toast } from './dom.ts'
 import { copiesText, plural } from './words.ts'
 import { decodeMessage, encodeMessage, fitName, type Message, printable, problem } from './message.ts'
@@ -66,19 +66,22 @@ function showHome (): void {
     h('section', { hidden: own.length === 0 }, h('h2', {}, 'Мої сайти'), h('ul', { className: 'list' }, ...own.map(space => h('li', {},
       h('button', { className: 'chat', type: 'button', onclick: () => { showSite(client, showHome, space) } }, h('b', {}, sites.title(space)!))))))))
   const stops = chats.map(space => {
-    const preview = h('span', {}, 'Шукаю хости…')
+    const preview = h('span', {}, CONNECTING)
     list.append(h('li', {}, h('button', { className: 'chat', type: 'button', onclick: () => { showChat(space) } },
       h('b', {}, settings.title(space)), preview)))
     return client.subscribe(space, view => {
       const last = view.entries.findLast(e => e.state !== 'refused')
       const m = last !== undefined ? decodeMessage(last.payload) : undefined
       const [asks] = view.requests
-      preview.classList.toggle('asks', asks !== undefined)
+      const outside = standing(view)
+      preview.classList.toggle('asks', asks !== undefined || view.asking === 'can')
       preview.textContent = asks !== undefined
         ? `${printable(asks.name)} просить доступ${view.requests.length > 1 ? `, і ще ${view.requests.length - 1}` : ''}`
         : m !== undefined
           ? `${last!.author === client.user ? 'Ви' : printable(m.name) || shortKey(last!.author)}: ${printable(m.text)}`
-          : !view.ready ? 'Шукаю хости…' : view.private && !view.hasKey ? 'Читати можна буде, коли вас впустять' : 'Повідомлень ще немає'
+          : !view.ready ? (view.refused === 'NO_ACCESS' ? 'Хост не віддає вам цей чат' : CONNECTING)
+            : view.asking === 'can' ? 'Натисніть, щоб попросити доступ'
+              : outside ?? (view.private && !view.hasKey ? 'Читати можна буде, коли вас впустять' : 'Повідомлень ще немає')
     })
   })
   onLeave(() => { for (const stop of stops) stop() })
@@ -156,11 +159,28 @@ function warnings (v: SpaceView, short: boolean, barred: boolean): string[] {
   return list
 }
 
+const CONNECTING = 'З\'єднуюся…'
+
+/** Чому людина ще не в чаті, за яким прийшла із запрошенням (ACL-11a). Відкритий для читання чат вона вже бачить. */
+function standing (v: SpaceView): string | undefined {
+  if (!v.ready || !v.private || v.canWrite) return undefined
+  switch (v.asking) {
+    case 'can': return 'Ви ще не в чаті'
+    case 'sent': return 'Чекаємо, доки вас впустять'
+    case 'wait': return 'Чекаємо на запрошення'
+    case 'declined': return 'Вас не впустили'
+    case 'off': return 'Запрошення вимкнено'
+  }
+  return undefined
+}
+
 function statusText (v: SpaceView, short: boolean): string {
   const queued = v.entries.filter(e => e.state === 'queued').length
   const waiting = queued > 0 ? `, у черзі ${queued}` : ''
-  if (!v.online) return (v.ready ? 'Немає зв\'язку з хостами' : 'Шукаю хости…') + waiting
+  if (!v.online) return (v.ready ? 'Немає зв\'язку з хостами' : CONNECTING) + waiting
   if (!v.ready) return 'Завантажую повідомлення…'
+  const outside = standing(v)
+  if (outside !== undefined) return outside
   const copies = v.copies >= v.want || short ? `, ${copiesText(v.copies)}` : ''
   return `На зв'язку${copies}${v.private ? '' : ', без шифрування'}${waiting}`
 }
@@ -291,6 +311,13 @@ function moveOut (space: string): HTMLElement | false {
     h('p', {}, `Вставте його в адресний рядок. Або лишайтеся тут, якщо ${browser === 'Safari' ? 'Safari вам не потрібен' : 'так зручніше'}.`))
 }
 
+/** Перейти в застосунок краще до прохання: ключ у ньому інший (GUI-4a). */
+function toApp (space: string): HTMLElement | false {
+  const code = links.get(space)
+  if (isApp || !isAndroid(navigator.userAgent) || code === undefined) return false
+  return h('p', { className: 'hint' }, 'Маєте застосунок Holdfast? ', h('a', { href: appIntent(code, publicUrl('', '').slice(0, -1)) }, 'Відкрити в застосунку'))
+}
+
 /** Замість поля повідомлення: що може зробити той, кому писати ще не дозволили. */
 function newcomer (space: string, v: SpaceView): HTMLElement {
   const box = (...nodes: Array<Node | string>): HTMLElement => h('div', { className: 'locked' }, ...nodes)
@@ -306,7 +333,7 @@ function newcomer (space: string, v: SpaceView): HTMLElement {
           await client.ask(space, settings.name)
         })
       } }, moveOut(space), h('label', { className: 'field' }, v.private ? 'Щоб увійти в чат, назвіться' : 'Щоб писати тут, назвіться', name), h('div', { className: 'row' }, go),
-      v.private && h('p', { className: 'hint' }, 'Повідомлення зашифровані. Ви побачите їх, коли вас впустять.'), error)
+      v.private && h('p', { className: 'hint' }, 'Повідомлення зашифровані. Ви побачите їх, коли вас впустять.'), toApp(space), error)
     }
     case 'sent': return box(v.private ? 'Прохання надіслано. Коли його приймуть, тут з\'являться повідомлення.' : 'Прохання надіслано. Коли його приймуть, тут з\'явиться поле для повідомлень.')
     case 'wait': return box('Запрошення ще не дійшло до хостів. Воно спрацює, щойно той, хто вас запросив, буде на зв\'язку.')
@@ -522,8 +549,10 @@ async function openHash (): Promise<void> {
   const invite = location.hash.slice(1)
   opened = invite
   // У вбудованому браузері посилання лишаємо: з ним працює «Відкрити в Safari» з його меню.
-  if (!inApp) history.replaceState(null, '', location.pathname + location.search)
+  const noApp = new URLSearchParams(location.search).get('app') === 'none'
+  if (!inApp) history.replaceState(null, '', location.pathname + (noApp ? '' : location.search))
   if (invite === '') { showHome(); return }
+  if (noApp) toast('Застосунку Holdfast на цьому телефоні немає. Можна продовжити тут.')
   try {
     if (invite.startsWith(PUBLISH)) {
       // Людина прийшла з чужого сайту: звідти знаємо хости, які можуть дати місце.
