@@ -113,9 +113,9 @@ try {
   const KEEP = 'Тримати копії моїх чатів і сайтів'
   const helper = () => { try { return sh('pidof libholdfast.so').trim() !== '' } catch { return false } }
   const jobs = () => (sh(`dumpsys jobscheduler ${PKG}`).match(new RegExp(`JOB #\\S+: \\S+ ${PKG}/`, 'g')) ?? []).length
-  const power = on => { sh(on ? 'dumpsys battery set ac 1 && dumpsys battery set status 2' : 'dumpsys battery unplug') }
-  // Запускає роботу лише тоді, коли Android вважає її умови виконаними.
-  const ask = () => { try { return sh(`cmd jobscheduler run -s ${PKG} 1`) } catch (err) { return String(err.stdout) } }
+  const power = on => { sh(on ? 'dumpsys battery set level 100 && dumpsys battery set status 5 && dumpsys battery set ac 1' : 'dumpsys battery unplug && dumpsys battery set status 3') }
+  // Не чекає чверті години між запусками. Зарядку така команда теж не перевіряє, мережу перевіряє.
+  const ask = () => { try { sh(`cmd jobscheduler run ${PKG} 1`) } catch {} }
   const copies = () => { try { return JSON.parse(sh(`run-as ${PKG} cat no_backup/copies/status`)) } catch { return { spaces: [], at: 0 } } }
   const allFull = () => { const { spaces } = copies(); return spaces.length === 2 && spaces.every(s => s.state === 'full') }
   const runs = async (what, done) => { await until(what, 180_000, async () => { if (done()) return true; if (!helper()) ask(); await new Promise(resolve => setTimeout(resolve, 2_000)) }) }
@@ -154,23 +154,35 @@ try {
   const had = hosts.map(h => h.read().spaces.map(s => [s.space, s.ops]).sort())
   for (const h of hosts) { await h.kill(); rmSync(path.join(h.dir, 'data.db')) }
 
-  // Хости мовчать, тож помічник чекає на них, і видно, як його зупиняє зникла умова.
-  await runs('the helper waits for the hosts', helper)
+  // Хости мовчать, тож помічник чекає на них, і видно, як його зупиняє зникла умова. Тут усе
+  // запускає й зупиняє сам Android: у плані бракує одного простору, застосунок його повертає
+  // й просить запустити помічника одразу, щойно умови виконано.
+  const short = JSON.parse(sh(`run-as ${PKG} cat no_backup/copies/plan`))
+  assert.equal(short.spaces.length, 2)
+  short.spaces.pop()
+  stop()
+  sh(`run-as ${PKG} sh -c ${quote(`echo ${quote(JSON.stringify(short))} > no_backup/copies/plan`)}`)
   power(false)
-  await until('the helper stops without the charger', 60_000, () => !helper())
-  ask()
-  await new Promise(resolve => setTimeout(resolve, 5_000))
-  assert.ok(!helper(), 'the helper works without the charger')
+  await start()
+  await until('the plan is whole again', 60_000, () => JSON.parse(sh(`run-as ${PKG} cat no_backup/copies/plan`)).spaces.length === 2)
+  const idle = async what => {
+    await until(`the helper stops ${what}`, 60_000, () => !helper())
+    await new Promise(resolve => setTimeout(resolve, 10_000))
+    assert.ok(!helper(), `the helper works ${what}`)
+  }
+  await idle('without the charger')
   power(true)
+  await until('the helper starts with the charger', 120_000, helper)
+  power(false)
+  await idle('without the charger')
+  power(true)
+  await until('the helper is back with the charger', 120_000, helper)
   const wifi = sh('cmd netpolicy list wifi-networks').match(/^"?([^;"\n]+)"?;/m)?.[1]
   assert.ok(wifi !== undefined, 'no Wi-Fi network')
-  await runs('the helper is back', helper)
   sh(`cmd netpolicy set metered-network ${quote(wifi)} true`)
-  await until('the helper stops in a metered network', 60_000, () => !helper())
-  ask()
-  await new Promise(resolve => setTimeout(resolve, 5_000))
-  assert.ok(!helper(), 'the helper works in a metered network')
+  await idle('in a metered network')
   sh(`cmd netpolicy set metered-network ${quote(wifi)} false`)
+  await until('the helper is back in the free network', 120_000, helper)
   log('без зарядки й у лімітній мережі помічник не працює')
 
   // Після перезавантаження згода діє далі, а застосунок ніхто не відкривав.
